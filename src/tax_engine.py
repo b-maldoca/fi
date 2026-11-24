@@ -66,16 +66,22 @@ ZURICH_INCOME_BRACKETS = [
     (266_700, 0.13),
 ]
 
-# Zurich Cantonal Wealth Tax Brackets (2026, § 47 StG ZH, single, BASE RATE)
+# Zurich Cantonal Wealth Tax Brackets (2026, § 47 Abs. 1 StG ZH, single, BASE RATE)
 ZURICH_WEALTH_BRACKETS = [
     (0, 0.0000),
-    (80_000, 0.0005),
-    (321_000, 0.0010),
-    (727_000, 0.0015),
+    (81_000, 0.0005),
+    (322_000, 0.0010),
+    (726_000, 0.0015),
     (1_371_000, 0.0020),
     (2_339_000, 0.0025),
     (3_304_000, 0.0030),
 ]
+
+# SVA Zürich administrative fee surcharge (Verwaltungskostenbeitrag) for non-gainfully
+# employed persons (2025/2026): 5% on top of the statutory AHV/IV/EO contributions
+# (statutory cap under Art. 157 AHVV). Deductible from taxable income alongside the
+# base contribution (Art. 33 Abs. 1 lit. d DBG / § 31 Abs. 1 lit. d StG ZH).
+AHV_ADMIN_FEE_RATE = 0.05
 
 
 # US withholding tax on dividends paid to a Swiss resident who filed a W-8BEN: the treaty rate
@@ -216,11 +222,18 @@ def calculate_capital_withdrawal_tax(
     return _as_output(result, _is_scalar(amount))
 
 
-def calculate_ahv_non_worker(wealth: np.ndarray, imputed_pension_income: np.ndarray = 0) -> np.ndarray:
+def calculate_ahv_non_worker(
+    wealth: np.ndarray,
+    imputed_pension_income: np.ndarray = 0,
+    admin_fee_rate: float = AHV_ADMIN_FEE_RATE,
+) -> np.ndarray:
     """
-    Calculate AHV mandatory contributions for non-working early retirees.
-    Based on wealth and 20x imputed pension income (e.g., from an annuity).
-    Min 530 CHF, Max 26,500 CHF (2025/2026 values).
+    Calculate AHV/IV/EO mandatory contributions for non-working early retirees,
+    including the SVA Zürich administrative surcharge (Verwaltungskostenbeitrag).
+
+    Based on wealth and 20x imputed pension income (Art. 28 AHVV / Merkblatt 2.03,
+    2025/2026 values): base min 530 CHF, max 26,500 CHF; with the default 5%
+    SVA Zürich admin surcharge: min 556.50 CHF, max 27,825.00 CHF.
     """
     is_scalar = _is_scalar(wealth) and _is_scalar(imputed_pension_income)
 
@@ -244,5 +257,6 @@ def calculate_ahv_non_worker(wealth: np.ndarray, imputed_pension_income: np.ndar
     contribution = np.where(w_scaled < 350_000, 530.0,
                             np.where(w_scaled <= 1_750_000, contrib_mid, contrib_high))
 
-    # Cap at max limit
-    return _as_output(np.minimum(contribution, 26_500.0), is_scalar)
+    # Cap at max limit (26,500 CHF base), then apply administrative surcharge (default 5%)
+    total = np.minimum(contribution, 26_500.0) * (1.0 + admin_fee_rate)
+    return _as_output(total, is_scalar)

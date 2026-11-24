@@ -113,12 +113,12 @@ def test_simulation_engine_bankruptcy_outflow():
     return_matrix = np.zeros((config.num_runs, config.duration_years * 12, 5))
     history = run_simulation(config, return_matrix)
     
-    # Year 0 end: expenses are 100k + 530 CHF mandatory minimum AHV non-worker tax.
-    assert np.isclose(history['liquid_assets'][0, 0], -100_530.0)
+    # Year 0 end: expenses are 100k + 556.50 CHF mandatory minimum AHV non-worker contribution (530 + 5% SVA ZH admin fee).
+    assert np.isclose(history['liquid_assets'][0, 0], -100_556.5)
     
-    # Year 1 end: Previous debt incurs 5% penalty for 12 months, then another 100.5k expense is added.
-    # -100530 * 1.05 = -105556.5. Plus -100530 = -206086.5
-    assert np.isclose(history['liquid_assets'][1, 0], -206_086.5, rtol=0.01)
+    # Year 1 end: Previous debt incurs 5% penalty for 12 months, then another 100,556.50 expense is added.
+    # -100556.5 * 1.05 = -105584.325. Plus -100556.5 = -206140.825
+    assert np.isclose(history['liquid_assets'][1, 0], -206_140.825, rtol=0.01)
 
 def test_simulation_engine_capital_withdrawal_timing():
     # If a 500k Pillar 2 is liquidated, the tax should not earn market returns for 11 months.
@@ -312,9 +312,9 @@ def test_simulation_engine_negative_market_returns():
     # then penalized with 5% APY.
     # If it's clipped to 0, it stays 0.
     history = run_simulation(config, return_matrix)
-    # The asset drops to 0, but at the end of the year they owe the minimum AHV non-worker contribution (530 CHF),
-    # which goes into negative cash.
-    assert history['net_worth'][0, 0] == -530.0
+    # The asset drops to 0, but at the end of the year they owe the minimum AHV non-worker contribution
+    # (556.50 CHF incl. 5% SVA Zürich admin fee), which goes into negative cash.
+    assert history['net_worth'][0, 0] == -556.5
 
 
 def test_simulation_engine_staggered_3a_at_62():
@@ -446,7 +446,7 @@ def test_simulation_engine_smart_cash_buffer_stasis():
         alloc_bitcoin=0.0,
         rebalance_strategy='Monthly', # Try to rebalance monthly
         rebalance_threshold=0.05,
-        annual_base_expenses=10000.0, # Deficit = 10000 + 530 = 10530
+        annual_base_expenses=10000.0, # Deficit = 10000 + 556.50 (AHV) + 4.38 (wealth tax on 85k) = 10560.88
         monthly_ahv_pension=0.0,
         cantonal_multiplier=1.0,
         municipal_multiplier=1.19
@@ -461,12 +461,12 @@ def test_simulation_engine_smart_cash_buffer_stasis():
     # Year 0 end assets (before tax/expenses):
     # US Stocks: 50k * 0.9 = 45k
     # Cash: 50k
-    # Since Cash (50k) > Deficit (10530), Stocks should remain EXACTLY 45k!
-    # Cash should be 50k - 10530 = 39470.
+    # Since Cash (50k) > Deficit (10560.88), Stocks should remain EXACTLY 45k!
+    # Cash should be 50k - 10560.88 = 39439.12.
     # index 0 is US Stocks, index 2 is Cash.
     final_assets_a = history_a['liquid_assets_by_class'][0, 0]
     assert np.isclose(final_assets_a[0], 45000.0)
-    assert np.isclose(final_assets_a[2], 39464.525)
+    assert np.isclose(final_assets_a[2], 39439.12)
     
     # Case B: Cash is insufficient (60k expenses).
     config_b = SimConfig(
@@ -489,7 +489,7 @@ def test_simulation_engine_smart_cash_buffer_stasis():
         alloc_bitcoin=0.0,
         rebalance_strategy='Monthly',
         rebalance_threshold=0.05,
-        annual_base_expenses=60000.0, # Deficit = 60000 + 530 = 60530
+        annual_base_expenses=60000.0, # Deficit = 60000 + 556.50 = 60556.50
         monthly_ahv_pension=0.0,
         cantonal_multiplier=1.0,
         municipal_multiplier=1.19
@@ -497,13 +497,13 @@ def test_simulation_engine_smart_cash_buffer_stasis():
     
     history_b = run_simulation(config_b, return_matrix)
     
-    # Cash (50k) < Deficit (60530).
+    # Cash (50k) < Deficit (60556.50).
     # Cash becomes exactly 0.0.
-    # Remaining 10530 is taken from Stocks.
-    # Stocks becomes 45000 - 10530 = 34470.
+    # Remaining 10556.50 is taken from Stocks.
+    # Stocks becomes 45000 - 10556.50 = 34443.50.
     final_assets_b = history_b['liquid_assets_by_class'][0, 0]
     assert np.isclose(final_assets_b[2], 0.0)
-    assert np.isclose(final_assets_b[0], 34470.0)
+    assert np.isclose(final_assets_b[0], 34443.5)
 
 def test_simulation_engine_quarterly_rebalancing():
     """Test that quarterly rebalancing occurs on months 2, 5, 8, 11."""
@@ -547,10 +547,10 @@ def test_simulation_engine_quarterly_rebalancing():
     # Month 0: US=75k, NonUS=50k
     # Month 2 (rebalance): US=62.5k, NonUS=62.5k
     # Month 3: US=62.5k, NonUS=93.75k (62.5 * 1.5)
-    # Month 11 (rebalance): US=78.125k, NonUS=78.125k (minus wealth tax)
+    # Month 11 (rebalance): US=78.125k, NonUS=78.125k minus AHV (556.50) and wealth tax (82.39875)
     
-    assert np.isclose(final_assets[0], 77818.253125)
-    assert np.isclose(final_assets[1], 77818.253125)
+    assert np.isclose(final_assets[0], 77805.550625)
+    assert np.isclose(final_assets[1], 77805.550625)
 
 def test_simulation_engine_withdrawal_rate():
     """Test that we correctly compute a withdrawal rate including both expenses and taxes."""
@@ -755,8 +755,8 @@ def test_simulation_engine_ahv_pre_65_inflation():
     # We receive AHV in Year 2 (Age 65).
     # Inflation: 5% annually (constant).
     # bracket_indexation is pinned to 0.0 so the AHV non-worker minimum stays at exactly
-    # 530 CHF and the cash arithmetic below remains hand-checkable. Indexed brackets are
-    # covered separately by test_bracket_indexation_*.
+    # 556.50 CHF (530 + 5% SVA Zürich admin fee) and the cash arithmetic below remains
+    # hand-checkable. Indexed brackets are covered separately by test_bracket_indexation_*.
     config = SimConfig(
         num_runs=1,
         duration_years=3,
@@ -794,15 +794,15 @@ def test_simulation_engine_ahv_pre_65_inflation():
     cash_y1 = history['liquid_assets_by_class'][1, 0, 2]
     cash_y2 = history['liquid_assets_by_class'][2, 0, 2]
     
-    # Year 0: paid minimum AHV (530). Cash: 0.001 - 530 = -529.999
-    assert np.isclose(cash_y0, -529.999)
-    # Year 1: starts at -529.999, incurs 5% penalty (-26.5), pays 530 tax. Cash: -529.999 * 1.05 - 530 = -1086.49895
-    assert np.isclose(cash_y1, -1086.49895)
-    # Year 2 (Age 65): starts at -1086.49895.
-    # Month 0: incurs 1 month penalty (-4.43), cash becomes -1090.93. Pension added (+1157.63), cash becomes positive (66.70).
+    # Year 0: paid minimum AHV (556.50). Cash: 0.001 - 556.5 = -556.499
+    assert np.isclose(cash_y0, -556.499)
+    # Year 1: starts at -556.499, incurs 5% penalty, pays 556.50 tax. Cash: -556.499 * 1.05 - 556.5 = -1140.82395
+    assert np.isclose(cash_y1, -1140.82395)
+    # Year 2 (Age 65): starts at -1140.82395.
+    # Month 0: incurs 1 month penalty (-4.65), cash becomes -1145.47. Pension added (+1157.63), cash becomes positive (12.15).
     # Month 1..11: pension added monthly. No more penalty.
-    # Final cash should be ~12800.57
-    assert np.isclose(cash_y2, 12800.5745, atol=1e-2)
+    # Final cash should be ~12746.03
+    assert np.isclose(cash_y2, 12746.0282, atol=1e-2)
 
 
 def test_get_target_weights_cash_tent():
@@ -2077,7 +2077,7 @@ def test_bracket_indexation_monotonic_between_extremes():
 def test_bracket_indexation_scales_ahv_step_function():
     # The AHV non-worker table is a step function, not a piecewise-linear tariff. It still
     # indexes exactly, because floor division is scale invariant: (f*a) // (f*b) == a // b.
-    # A retiree pinned at the 530 CHF minimum must therefore pay 530 * f once indexed.
+    # A retiree pinned at the 556.50 CHF minimum (530 + 5% SVA ZH admin fee) must therefore pay 556.50 * f once indexed.
     duration_years = 5
     inflation = 0.10
     return_matrix = np.zeros((1, duration_years * 12, 5))
@@ -2100,8 +2100,8 @@ def test_bracket_indexation_scales_ahv_step_function():
 
     for year in range(duration_years):
         f = (1.0 + inflation) ** (year + 1)
-        assert np.isclose(frozen['taxes_paid'][year, 0], 530.0)
-        assert np.isclose(indexed['taxes_paid'][year, 0], 530.0 * f)
+        assert np.isclose(frozen['taxes_paid'][year, 0], 556.5)
+        assert np.isclose(indexed['taxes_paid'][year, 0], 556.5 * f)
 
 
 def test_bracket_indexation_validation_and_default():

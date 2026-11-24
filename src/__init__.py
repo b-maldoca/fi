@@ -105,6 +105,7 @@ from .jurisdiction import (
     get_jurisdiction,
 )
 from .tax_engine import (
+    AHV_ADMIN_FEE_RATE,
     ZURICH_CANTONAL_MULTIPLIER,
     ZURICH_CITY_MUNICIPAL_MULTIPLIER,
     calculate_ahv_non_worker,
@@ -175,6 +176,7 @@ __all__ = [
     "worst_path_order",
     "years_in_shortfall",
     # tax_engine
+    "AHV_ADMIN_FEE_RATE",
     "ZURICH_CANTONAL_MULTIPLIER",
     "ZURICH_CITY_MUNICIPAL_MULTIPLIER",
     "calculate_income_tax",

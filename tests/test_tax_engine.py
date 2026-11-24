@@ -18,32 +18,35 @@ def test_income_tax():
     assert tax[2] > tax[1]
     
 def test_wealth_tax():
-    wealth = np.array([0, 80_000, 80_001, 1_000_000])
+    wealth = np.array([0, 81_000, 81_001, 1_000_000])
     tax = calculate_wealth_tax(wealth, cantonal_multiplier=1.0, municipal_multiplier=1.19)
     assert tax[0] == 0
-    assert tax[1] == 0  # Exactly at 80k threshold (tax-free)
-    assert tax[2] > 0   # 80_001 should trigger tax
+    assert tax[1] == 0  # Exactly at 2026 § 47 Abs. 1 StG ZH 81k threshold (tax-free)
+    assert tax[2] > 0   # 81_001 should trigger tax
     assert tax[3] > 0   # 1M should trigger tax
 
 def test_ahv():
     wealth = np.array([100_000, 1_000_000, 10_000_000])
     ahv = calculate_ahv_non_worker(wealth)
-    assert ahv[0] == 530  # Min contribution
-    assert ahv[1] > 530   # Mid contribution
-    assert ahv[2] == 26_500 # Max contribution cap
+    assert ahv[0] == 556.5    # Min contribution (530 + 5% SVA Zürich admin fee)
+    assert ahv[1] > 556.5     # Mid contribution
+    assert ahv[2] == 27_825.0 # Max contribution cap (26,500 + 5% admin fee)
 
 def test_ahv_precise():
-    # Test specific values from the 2025 table
-    wealths = np.array([349_999, 350_000, 400_000, 500_000, 1_750_000, 8_950_000, 9_000_000])
-    ahv = calculate_ahv_non_worker(wealths)
-    
-    assert ahv[0] == 530.0   # Under 350k
-    assert ahv[1] == 636.0   # Exactly 350k
-    assert ahv[2] == 742.0   # 400k
-    assert ahv[3] == 954.0   # 500k
-    assert ahv[4] == 3604.0  # 1.75M
-    assert ahv[5] == 26500.0 # 8.95M
-    assert ahv[6] == 26500.0 # Above 8.95M (capped)
+    import pytest
+    # Test specific values from the 2025/2026 Merkblatt 2.03 table (base and +5% SVA Zürich admin fee)
+    wealths = np.array([
+        349_999, 350_000, 400_000, 500_000, 1_000_000,
+        1_750_000, 1_800_000, 2_000_000, 3_000_000, 8_900_000, 8_950_000, 9_000_000,
+    ])
+    expected_base = np.array([
+        530.0, 636.0, 742.0, 954.0, 2_014.0,
+        3_604.0, 3_763.0, 4_399.0, 7_579.0, 26_341.0, 26_500.0, 26_500.0,
+    ])
+    np.testing.assert_allclose(calculate_ahv_non_worker(wealths, admin_fee_rate=0.0), expected_base)
+    np.testing.assert_allclose(calculate_ahv_non_worker(wealths), expected_base * 1.05)
+    assert calculate_ahv_non_worker(349_999.0) == pytest.approx(556.50)
+    assert calculate_ahv_non_worker(8_950_000.0) == pytest.approx(27_825.00)
 
 def test_capital_withdrawal_tax():
     amounts = np.array([0, 50_000, 200_000, 1_000_000])
@@ -54,7 +57,7 @@ def test_capital_withdrawal_tax():
     assert tax[3] > tax[2]
 
 def test_negative_tax_inputs():
-    # Negative incomes/wealth must not produce negative taxes (and AHV clamps at 530 CHF minimum)
+    # Negative incomes/wealth must not produce negative taxes (and AHV clamps at 556.50 CHF minimum incl. 5% admin fee)
     tax_inc = calculate_income_tax(np.array([-50_000, -100]))
     assert np.all(tax_inc == 0.0)
     tax_wealth = calculate_wealth_tax(np.array([-1_000_000, -50]))
@@ -62,21 +65,22 @@ def test_negative_tax_inputs():
     tax_cap = calculate_capital_withdrawal_tax(np.array([-200_000]))
     assert np.all(tax_cap == 0.0)
     tax_ahv = calculate_ahv_non_worker(np.array([-500_000, 0.0]), np.array([-10_000, 0.0]))
-    assert np.all(tax_ahv == 530.0)
+    assert np.all(tax_ahv == 556.5)
     # 2D array shape preservation across all four functions
     mat = np.array([[50_000.0, 200_000.0], [500_000.0, 1_000_000.0]])
     for fn in (calculate_income_tax, calculate_wealth_tax, calculate_capital_withdrawal_tax, calculate_ahv_non_worker):
         assert fn(mat).shape == (2, 2)
 
 def test_ahv_scalar_vs_array():
+    import pytest
     scalar_res = calculate_ahv_non_worker(500_000.0)
     assert isinstance(scalar_res, float)
-    assert scalar_res == 954.0
+    assert scalar_res == pytest.approx(954.0 * 1.05)
     
     arr_res = calculate_ahv_non_worker(np.array([500_000.0]))
     assert isinstance(arr_res, np.ndarray)
     assert arr_res.shape == (1,)
-    assert arr_res[0] == 954.0
+    assert arr_res[0] == pytest.approx(954.0 * 1.05)
 
 def test_tax_functions_scalar_return():
     inc_tax = calculate_income_tax(80_000.0)
@@ -92,21 +96,22 @@ def test_tax_functions_scalar_return():
     assert cap_tax > 0.0
 
 def test_ahv_mixed_scalar_array():
+    import pytest
     # Wealth is scalar, imputed pension is array
     res = calculate_ahv_non_worker(0.0, np.array([20_000.0, 50_000.0]))
     assert isinstance(res, np.ndarray)
     assert res.shape == (2,)
     assert res[0] < res[1]
-    assert res[0] == 742.0
-    assert res[1] == 2014.0
+    assert res[0] == pytest.approx(742.0 * 1.05)
+    assert res[1] == pytest.approx(2014.0 * 1.05)
 
 
 def test_ahv_step_boundary_exact_under_float64_scaling():
-    # Verify `(350_000 * f) / f` never drops from 636*f to 530*f due to 1-ULP float64 division rounding.
+    # Verify `(350_000 * f) / f` never drops from 636*1.05*f to 530*1.05*f due to 1-ULP float64 division rounding.
     factors = np.linspace(1.01, 3.0, 500)
     scaled_wealth = 350_000.0 * factors
     indexed = factors * calculate_ahv_non_worker(scaled_wealth / factors)
-    assert np.allclose(indexed, 636.0 * factors)
+    assert np.allclose(indexed, 636.0 * 1.05 * factors)
 
 
 def test_zurich_capital_withdrawal_minimum_simple_tax_of_2pct():
@@ -218,7 +223,9 @@ def test_income_tax_matches_estv_2026():
 def test_wealth_tax_matches_estv_2026():
     import pytest
     for amount, _, canton, city in ESTV_2026_WEALTH:
-        assert calculate_wealth_tax(float(amount)) == pytest.approx(canton + city, abs=3)
+        assert calculate_wealth_tax(float(amount), 0.95, 0.0) == pytest.approx(canton, abs=0.55)
+        assert calculate_wealth_tax(float(amount), 0.0, 1.19) == pytest.approx(city, abs=0.55)
+        assert calculate_wealth_tax(float(amount)) == pytest.approx(canton + city, abs=1.05)
 
 
 def test_capital_withdrawal_tax_matches_estv_2026():
