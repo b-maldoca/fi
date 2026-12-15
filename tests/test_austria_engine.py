@@ -362,3 +362,60 @@ def test_dividends_partly_cover_the_outflow_and_the_rest_is_sold():
     assert history["liquid_assets"][0, 0] == pytest.approx(
         2_000_000.0 - history["expenses_paid"][0, 0] - history["taxes_paid"][0, 0]
     )
+
+
+def test_outflow_solver_converges_cleanly_across_gains_losses_and_high_outflows():
+    """Illinois regula-falsi solves S = expenses + taxes(gain(S)) accurately at zero cash and steep losses."""
+    # 1) 0%-cash multi-million gains & flat path (no rebalance -> cash stays at 0.0, exposing any rounding dust).
+    returns = np.zeros((3, 12, 5))
+    returns[0, 0, 0] = 1.0   # +100% gain
+    returns[1, 0, 0] = 0.0   # 0% gain
+    returns[2, 0, 0] = 9.0   # +900% gain -> EUR 1M+ outflow with large KESt
+    cfg = _config(
+        num_runs=3,
+        duration_years=1,
+        initial_liquid_wealth=2_000_000.0,
+        alloc_us_stocks=1.0,
+        alloc_chf_cash=0.0,
+        annual_base_expenses=1_200_000.0,
+        dividend_yield=0.0,
+        rebalance_strategy="Never",
+        enable_smart_selling=False,
+    )
+    history = run_simulation(cfg, returns, np.zeros((3, 1)))
+    start_after_returns = np.array([4_000_000.0, 2_000_000.0, 20_000_000.0])
+    for i in range(3):
+        expected_nw = start_after_returns[i] - history["expenses_paid"][0, i] - history["taxes_paid"][0, i]
+        assert history["liquid_assets"][0, i] == pytest.approx(expected_nw, rel=1e-12, abs=1e-8)
+        assert history["liquid_assets_by_class"][0, i, 2] == 0.0
+        expected_tax = calculate_annual_taxes_at(0.0, 0.0, float(history["realized_gains"][0, i]), 0.0)["total"] + HEALTH
+        assert history["taxes_paid"][0, i] == pytest.approx(expected_tax, rel=1e-12, abs=1e-9)
+
+    # 2) High-scale steep capital-loss offset (|gain_fraction * 0.275| > 1, where Picard oscillates) at 0% cash:
+    # -85% crash leaves 7.5M value on 50M basis; 10% dividend (750k) is drained to 0 before selling stocks at
+    # gain_fraction ~ -6.4, landing strictly inside the sloped partial-offset regime (0 < KESt < 27.5% * 750k).
+    loss_returns = np.zeros((1, 12, 5))
+    loss_returns[0, 0, 0] = -0.85
+    loss_cfg = _config(
+        num_runs=1,
+        duration_years=1,
+        initial_liquid_wealth=50_000_000.0,
+        alloc_us_stocks=1.0,
+        alloc_chf_cash=0.0,
+        annual_base_expenses=790_000.0,
+        dividend_yield=0.10,
+        rebalance_strategy="Never",
+        enable_smart_selling=False,
+    )
+    loss_hist = run_simulation(loss_cfg, loss_returns, np.zeros((1, 1)))
+    assert loss_hist["realized_gains"][0, 0] < -100_000.0
+    assert 0.0 < loss_hist["tax_components"]["kest"][0, 0] < 0.275 * loss_hist["income_dividends"][0, 0]
+    assert loss_hist["liquid_assets_by_class"][0, 0, 2] == 0.0
+    expected_loss_tax = (
+        calculate_annual_taxes_at(0.0, float(loss_hist["income_dividends"][0, 0]), float(loss_hist["realized_gains"][0, 0]), 0.0)["total"]
+        + HEALTH
+    )
+    assert loss_hist["taxes_paid"][0, 0] == pytest.approx(expected_loss_tax, rel=1e-12, abs=1e-8)
+    assert loss_hist["liquid_assets"][0, 0] == pytest.approx(
+        7_500_000.0 - loss_hist["expenses_paid"][0, 0] - loss_hist["taxes_paid"][0, 0], rel=1e-12, abs=1e-7
+    )

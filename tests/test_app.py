@@ -3,17 +3,36 @@
 These catch wiring errors (bad imports, invalid SimConfig construction, widget
 key collisions) that the engine unit tests cannot see.
 """
+from pathlib import Path
+
 import pytest
 
 AppTest = pytest.importorskip("streamlit.testing.v1").AppTest
 
+APP_FILE = str(Path(__file__).resolve().parent.parent / "app.py")
 APP_TIMEOUT_S = 120
 
 
-def _run(setup=None):
-    at = AppTest.from_file("app.py", default_timeout=APP_TIMEOUT_S)
+def _configure_fast(at, *, safe_spending: bool, fast_runs: bool) -> None:
+    if not safe_spending:
+        at.sidebar.checkbox(key="safe_spending_enabled").set_value(False)
+    if fast_runs:
+        next(n for n in at.sidebar.number_input if n.label == "Number of Monte Carlo Runs").set_value(100)
+        next(n for n in at.sidebar.number_input if n.label == "Number of Bootstrapping Runs").set_value(100)
+
+
+def _start_fast():
+    at = AppTest.from_file(APP_FILE, default_timeout=APP_TIMEOUT_S)
+    at.run()
+    _configure_fast(at, safe_spending=False, fast_runs=True)
+    return at
+
+
+def _run(setup=None, *, safe_spending: bool = False, fast_runs: bool = True):
+    at = AppTest.from_file(APP_FILE, default_timeout=APP_TIMEOUT_S)
     at.run()
     if setup is not None:
+        _configure_fast(at, safe_spending=safe_spending, fast_runs=fast_runs)
         setup(at)
         at.run()
     return at
@@ -129,11 +148,7 @@ def test_app_rejects_allocation_not_summing_to_100():
 def test_two_step_allocation_edit_preserves_inputs_below_allocation():
     """Editing an allocation across two reruns (intermediate sum != 100%) must not drop or reset
     widgets below the allocation section (cash return, bracket indexation, expenses, MC runs)."""
-    at = AppTest.from_file("app.py", default_timeout=APP_TIMEOUT_S)
-    at.run()
-    at.sidebar.checkbox(key="safe_spending_enabled").set_value(False)
-    next(n for n in at.sidebar.number_input if n.label == "Number of Monte Carlo Runs").set_value(100)
-    next(n for n in at.sidebar.number_input if n.label == "Number of Bootstrapping Runs").set_value(100)
+    at = _start_fast()
     at.sidebar.number_input(key="annual_expenses").set_value(100_000)
     at.run()
 
@@ -168,11 +183,7 @@ def test_two_step_allocation_edit_preserves_inputs_below_allocation():
 
 def test_dynamic_expense_ceiling_survives_floor_edit():
     """Editing Reduced Expense Floor must keep a custom Expanded Expense Ceiling unless floor exceeds it."""
-    at = AppTest.from_file("app.py", default_timeout=APP_TIMEOUT_S)
-    at.run()
-    at.sidebar.checkbox(key="safe_spending_enabled").set_value(False)
-    next(n for n in at.sidebar.number_input if n.label == "Number of Monte Carlo Runs").set_value(100)
-    next(n for n in at.sidebar.number_input if n.label == "Number of Bootstrapping Runs").set_value(100)
+    at = _start_fast()
     next(s for s in at.selectbox if s.label == "Spending Model").set_value("Dynamic (Floor & Ceiling)")
     at.run()
 
@@ -287,8 +298,7 @@ def test_user_edited_mc_return_preserved_when_ppp_slider_moves():
     )
     from src.simulation_engine import historic_lognormal_params
 
-    at = AppTest.from_file("app.py", default_timeout=APP_TIMEOUT_S)
-    at.run()
+    at = _start_fast()
     next(n for n in at.number_input if n.label == "US Stocks Nominal Mean (%)").set_value(7.0)
     at.run()
     slider = next(s for s in at.slider if s.label.startswith("Real CHF Appreciation"))
@@ -319,8 +329,7 @@ def test_user_edited_mc_return_preserved_when_ppp_slider_moves():
 def test_vanguard_bidirectional_sync_and_sidebar_modes():
     """Verify Annual Base Expenses <-> Target Withdrawal Rate sync, Threshold rebalancing,
     zero Pillar 3a accounts, and Retirement Age == 65."""
-    at = AppTest.from_file("app.py", default_timeout=APP_TIMEOUT_S)
-    at.run()
+    at = _start_fast()
     initial_twr = next(n for n in at.number_input if n.label == "Target Withdrawal Rate (%)").value
 
     # Increasing Annual Base Expenses increases Target Withdrawal Rate (%)
@@ -364,7 +373,7 @@ def test_app_runs_in_austria_mode():
     from src.historic_returns_eur import HISTORIC_AUSTRIAN_INFLATION, HISTORIC_REAL_EUR_APPRECIATION
     from src.tax_engine_at import HEALTH_SELF_INSURANCE_MONTHLY
 
-    at = _run(_select_austria)
+    at = _run(_select_austria, safe_spending=True, fast_runs=False)
     assert not at.exception, [e.value for e in at.exception]
     assert not at.error, [e.value for e in at.error]
     assert at.title[0].value == "Austria Early Retirement Simulator"
@@ -416,8 +425,7 @@ def test_app_runs_in_austria_mode():
 
 
 def test_switching_country_resets_country_defaults():
-    at = AppTest.from_file("app.py", default_timeout=APP_TIMEOUT_S)
-    at.run()
+    at = _start_fast()
     _select_austria(at)
     at.run()
     assert next(n for n in at.number_input if n.label == "Taxable Liquid Wealth (EUR)").value == 3_250_000
@@ -438,8 +446,7 @@ def test_switching_country_resets_country_defaults():
 def test_switching_country_keeps_a_custom_allocation_valid():
     # Regression: the cash allocation input's label contains the currency; without a stable key the
     # switch reset it to 10% while the other allocation inputs kept their values (sum != 100%).
-    at = AppTest.from_file("app.py", default_timeout=APP_TIMEOUT_S)
-    at.run()
+    at = _start_fast()
     next(n for n in at.number_input if n.label == "US Stocks").set_value(45.0)
     next(n for n in at.number_input if n.label == "CHF Cash").set_value(15.0)
     at.run()
@@ -459,8 +466,7 @@ def test_austrian_health_insurance_input_reaches_the_simulation():
     def pre_pension_outflows(at):
         return [m.value for m in at.metric if m.label.startswith("Pre-Pension Outflow")]
 
-    at = AppTest.from_file("app.py", default_timeout=APP_TIMEOUT_S)
-    at.run()
+    at = _start_fast()
     _select_austria(at)
     at.run()
     before = pre_pension_outflows(at)
@@ -477,8 +483,7 @@ def test_switching_country_keeps_a_custom_gold_allocation():
     # Regression: Gold's help text mentions the gold ETC only in Austria; without a stable key the
     # changed help gave the widget a new identity and reset it to 3% (sum != 100%, app stopped).
     # Same for the Bitcoin mean, whose help names the currency.
-    at = AppTest.from_file("app.py", default_timeout=APP_TIMEOUT_S)
-    at.run()
+    at = _start_fast()
     next(n for n in at.number_input if n.label == "US Stocks").set_value(43.0)
     next(n for n in at.number_input if n.label == "Gold").set_value(10.0)
     next(n for n in at.number_input if n.label == "Bitcoin").set_value(7.0)
@@ -599,7 +604,7 @@ def test_us_withholding_options_change_year_0_taxes():
 
 
 def test_austria_has_no_us_withholding_input():
-    at = _run(_select_austria)
+    at = _run(_select_austria, safe_spending=True, fast_runs=False)
     assert not at.exception, [e.value for e in at.exception]
     assert not any(s.label == "US Dividend Withholding Tax" for s in at.selectbox)
     labels = [m.label for m in at.metric]
@@ -620,9 +625,7 @@ def test_country_only_inputs_survive_a_round_trip():
         next(s for s in at.selectbox if s.label == "Country").set_value(label)
         at.run()
 
-    at = AppTest.from_file("app.py", default_timeout=APP_TIMEOUT_S)
-    at.run()
-    next(c for c in at.checkbox if c.label == "Find Highest Safe Spending").uncheck()
+    at = _start_fast()
     next(s for s in at.selectbox if s.label == "US Dividend Withholding Tax").set_value(option)
     number("Pillar 2").set_value(300_000)
     number("Number of Pillar 3a").set_value(3)
@@ -642,3 +645,39 @@ def test_country_only_inputs_survive_a_round_trip():
     assert us.proto.delta == ""  # no DA-1 credit for an Ireland-domiciled ETF
     select_country("Austria")
     assert number("Health Self-Insurance").value == pytest.approx(400.0)
+
+
+def test_safe_spending_cache_hits_when_expenses_change(monkeypatch):
+    """Editing Annual Base Expenses must hit `_safe_spending_cached` and keep Highest Safe Spending unchanged."""
+    import src.safe_spending as safe_spending_mod
+
+    orig = safe_spending_mod.find_highest_safe_spending
+    calls = []
+
+    def spy(*args, **kwargs):
+        calls.append(args[0].annual_base_expenses)
+        return orig(*args, **kwargs)
+
+    monkeypatch.setattr(safe_spending_mod, "find_highest_safe_spending", spy)
+
+    at = AppTest.from_file(APP_FILE, default_timeout=APP_TIMEOUT_S)
+    at.run()
+    # Ignore any cold-cache calls during the initial bootstrap rerun so the test passes in isolation.
+    calls.clear()
+    # Use a unique seed and 100 runs so the first search misses any prior test's cache.
+    _configure_fast(at, safe_spending=True, fast_runs=True)
+    next(n for n in at.sidebar.number_input if n.label == "Random Seed").set_value(777)
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    before_vals = [m.value for m in at.metric if m.label == "Highest Safe Spending (95%)"]
+    assert len(before_vals) == 3
+    calls_after_first = len(calls)
+    assert calls_after_first == 3
+
+    # Changing Annual Base Expenses under Vanguard Dynamic must reuse the cached safe-spending results.
+    at.sidebar.number_input(key="annual_expenses").set_value(115_000)
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    after_vals = [m.value for m in at.metric if m.label == "Highest Safe Spending (95%)"]
+    assert after_vals == before_vals
+    assert len(calls) == calls_after_first

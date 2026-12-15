@@ -252,3 +252,32 @@ def test_foreign_tax_credit_is_the_smaller_of_withholding_and_swiss_tax_on_the_i
     # Foreign income above the taxable income (large AHV deduction): the credit is capped at the
     # whole Swiss income tax and never makes it negative.
     assert calculate_foreign_tax_credit(7_500.0, 50_000.0, 1_300.0, 26_000.0) == pytest.approx(1_300.0)
+
+
+def test_calculate_bracket_tax_matches_reference_across_shapes_and_edge_cases():
+    import pytest
+    from src.tax_engine import FEDERAL_INCOME_BRACKETS, ZURICH_INCOME_BRACKETS, _calculate_bracket_tax
+
+    def _ref(x, brackets):
+        arr = np.maximum(0.0, np.asarray(x, dtype=float))
+        tax = np.zeros_like(arr, dtype=float)
+        for i, (t, r) in enumerate(brackets):
+            hi = brackets[i + 1][0] if i + 1 < len(brackets) else np.inf
+            tax += np.clip(arr - t, 0.0, hi - t) * r
+        return tax
+
+    sample_1d = np.array([-5_000.0, 0.0, 15_200.0, 33_200.0, 120_000.0, 793_300.0, 2_000_000.0])
+    for brackets in (FEDERAL_INCOME_BRACKETS, ZURICH_INCOME_BRACKETS, [(0.0, 0.0), (100.0, 0.10), (500.0, 0.25)]):
+        np.testing.assert_allclose(_calculate_bracket_tax(sample_1d, brackets), _ref(sample_1d, brackets), rtol=1e-13, atol=1e-12)
+
+    # 0-D scalar, 2-D array, empty array, and empty bracket list.
+    assert _calculate_bracket_tax(np.array(120_000.0), FEDERAL_INCOME_BRACKETS).shape == ()
+    assert float(_calculate_bracket_tax(np.array(120_000.0), FEDERAL_INCOME_BRACKETS)) == pytest.approx(
+        float(_ref(120_000.0, FEDERAL_INCOME_BRACKETS))
+    )
+    grid_2d = sample_1d.reshape(1, -1)
+    out_2d = _calculate_bracket_tax(grid_2d, ZURICH_INCOME_BRACKETS)
+    assert out_2d.shape == grid_2d.shape
+    np.testing.assert_allclose(out_2d, _ref(grid_2d, ZURICH_INCOME_BRACKETS), rtol=1e-13, atol=1e-12)
+    assert _calculate_bracket_tax(np.array([]), FEDERAL_INCOME_BRACKETS).shape == (0,)
+    np.testing.assert_array_equal(_calculate_bracket_tax(sample_1d, []), np.zeros_like(sample_1d))

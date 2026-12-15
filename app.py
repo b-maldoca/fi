@@ -1,3 +1,4 @@
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -185,13 +186,28 @@ def _hist_matrices(config: SimConfig, ret_btc: float, vol_btc: float) -> tuple[n
 _MATRIX_BUILDERS = {"mc": _mc_matrices, "boot": _boot_matrices, "hist": _hist_matrices}
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, max_entries=32)
 def _run_cached(method: str, config: SimConfig, *args) -> tuple[dict, np.ndarray]:
     ret_mat, inf_mat = _MATRIX_BUILDERS[method](config, *args)
     return run_simulation(config, ret_mat, inf_mat), inf_mat
 
 
-@st.cache_data(show_spinner=False)
+def _canonical_safe_spending_config(config: SimConfig) -> SimConfig:
+    """Strips current expenses / derived Vanguard rate from the safe-spending cache key.
+
+    `find_highest_safe_spending` overwrites `annual_base_expenses` (and scales `vanguard_target_rate`
+    proportionally) on every trial, so its result does not depend on the user's current expenses when
+    starting net worth is positive. Anchoring near 3% of starting net worth keeps the cache hot across
+    expense edits and starts exponential bracketing near the typical solution.
+    """
+    start_nw = config.initial_liquid_wealth + config.initial_pillar_2 + sum(config.initial_pillar_3a_accounts)
+    if start_nw <= 0.0:
+        return config
+    canonical_exp = max(1_000.0, float(round(0.03 * start_nw, -3)))
+    return replace(config, annual_base_expenses=canonical_exp, vanguard_target_rate=canonical_exp / start_nw)
+
+
+@st.cache_data(show_spinner=False, max_entries=32)
 def _safe_spending_cached(
     method: str, config: SimConfig, success_pct: float, target_success_pct: float, *args
 ) -> SafeSpendingResult:
@@ -965,9 +981,15 @@ with st.spinner('Running Historic Backtesting simulations...'):
 safe_hist = safe_boot = safe_mc = None
 if safe_spending_enabled:
     with st.spinner(f'Searching the highest safe spending ({safe_spending_target_pct:g}% success)...'):
-        safe_hist = _safe_spending_cached("hist", config_hist, success_pct, safe_spending_target_pct, *hist_args)
-        safe_boot = _safe_spending_cached("boot", config_boot, success_pct, safe_spending_target_pct, *boot_args)
-        safe_mc = _safe_spending_cached("mc", config_mc, success_pct, safe_spending_target_pct, *mc_args)
+        safe_hist = _safe_spending_cached(
+            "hist", _canonical_safe_spending_config(config_hist), success_pct, safe_spending_target_pct, *hist_args
+        )
+        safe_boot = _safe_spending_cached(
+            "boot", _canonical_safe_spending_config(config_boot), success_pct, safe_spending_target_pct, *boot_args
+        )
+        safe_mc = _safe_spending_cached(
+            "mc", _canonical_safe_spending_config(config_mc), success_pct, safe_spending_target_pct, *mc_args
+        )
 
 
 def _build_hist_eff_caption(history, config, inflation_matrix, success_pct) -> str:

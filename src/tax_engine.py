@@ -1,3 +1,5 @@
+from functools import lru_cache
+
 import numpy as np
 
 # Canton Zurich cantonal multiplier (Staatssteuerfuss) for 2026 and the City of
@@ -104,17 +106,27 @@ def _as_output(result: np.ndarray, is_scalar: bool):
     return float(result) if is_scalar else result
 
 
+@lru_cache(maxsize=32)
+def _compiled_brackets(brackets: tuple[tuple[float, float], ...]) -> tuple[np.ndarray, np.ndarray, float, float]:
+    """Precomputes bracket edges and cumulative tax at each edge for O(log K) `np.interp` evaluation."""
+    edges = np.array([float(t) for t, _ in brackets], dtype=float)
+    rates = np.array([float(r) for _, r in brackets], dtype=float)
+    cum = np.zeros_like(edges)
+    if edges.size > 1:
+        cum[1:] = np.cumsum(np.diff(edges) * rates[:-1])
+    return edges, cum, float(edges[-1]), float(rates[-1])
+
+
 def _calculate_bracket_tax(taxable_amount: np.ndarray, brackets: list) -> np.ndarray:
     """Vectorized calculation of progressive tax brackets (negative inputs clamp to 0)."""
     arr = np.maximum(0.0, np.asarray(taxable_amount, dtype=float))
-    tax = np.zeros_like(arr, dtype=float)
-
-    for i, (threshold, rate) in enumerate(brackets):
-        next_threshold = brackets[i + 1][0] if i + 1 < len(brackets) else np.inf
-        # Portion of the taxable amount that falls within this specific bracket
-        tax += np.clip(arr - threshold, 0, next_threshold - threshold) * rate
-
-    return tax
+    if not brackets:
+        return np.zeros_like(arr, dtype=float)
+    edges, cum, top_edge, top_rate = _compiled_brackets(tuple(brackets))
+    tax = np.interp(arr, edges, cum)
+    if top_rate != 0.0:
+        tax = tax + np.maximum(0.0, arr - top_edge) * top_rate
+    return np.asarray(tax, dtype=float)
 
 
 def _federal_income_tariff(taxable_income: np.ndarray) -> np.ndarray:

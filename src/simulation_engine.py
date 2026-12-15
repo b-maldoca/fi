@@ -20,12 +20,13 @@ VALID_SPENDING_STRATEGIES = {"Static", "Dynamic (Floor & Ceiling)", "Vanguard Dy
 VALID_REBALANCE_STRATEGIES = {"Cash Tent", "Monthly", "Quarterly", "Yearly", "Threshold", "Never"}
 # Strategies that always rebalance at year end, right after the annual outflow sale.
 YEAR_END_REBALANCE_STRATEGIES = ("Monthly", "Quarterly", "Yearly", "Cash Tent")
-# Number of bisection steps used to solve the year-end sale S = expenses + taxes(gains_0 + gain(S)).
-# Because E + T(S) - S is continuous and strictly decreasing for both capital gains (0 <= g <= 1,
+# Upper bound on iterations used to solve the year-end sale S = expenses + taxes(gains_0 + gain(S)).
+# Because h(S) = E + T(S) - S is continuous and strictly decreasing for both capital gains (0 <= g <= 1,
 # slope(T) <= 0.55 < 1) and capital losses (g < 0, slope(T) <= 0, where Picard iteration oscillates
 # whenever |g * marginal_rate| > 1), [E + min(T(0), T(cap)), E + max(T(0), T(cap))] brackets the
-# unique root and 50 bisection steps shrink the interval by 2^-50 ~ 9e-16.
-OUTFLOW_TAX_BISECTION_STEPS = 50
+# unique root. Illinois-safeguarded regula falsi (with midpoint fallback if an iterate hits an endpoint)
+# typically converges in 4-10 iterations instead of 50 bisection steps.
+OUTFLOW_TAX_MAX_ITERS = 50
 
 
 @dataclass
@@ -821,7 +822,7 @@ def run_simulation(config: SimConfig, return_matrix: np.ndarray, inflation_matri
             annual_taxes = assess(taxable_gains_before_sale)
             if jurisdiction.taxes_capital_gains:
                 # The outflow sale realizes gains/losses that are taxed in the same year: solve
-                # h(S) = expenses + taxes(gains_so_far + gain(S)) - S = 0 by monotone bisection.
+                # h(S) = expenses + taxes(gains_so_far + gain(S)) - S = 0 by Illinois regula falsi.
                 gain_fraction, cash_spent_first, sale_cap = _outflow_sale_gain_profile(
                     liquid_assets, cost_basis, cash_first, distributed_cash
                 )
@@ -831,16 +832,52 @@ def run_simulation(config: SimConfig, return_matrix: np.ndarray, inflation_matri
                 lo = np.maximum(0.0, current_expenses + np.minimum(taxes_at_0, taxes_at_cap))
                 hi = np.maximum(0.0, current_expenses + np.maximum(taxes_at_0, taxes_at_cap))
                 if not np.allclose(lo, hi, rtol=0.0, atol=1e-12):
-                    for _ in range(OUTFLOW_TAX_BISECTION_STEPS):
-                        mid = 0.5 * (lo + hi)
-                        mid_gain = gain_fraction * np.maximum(0.0, np.minimum(mid, sale_cap) - cash_spent_first)
-                        mid_taxes = assess(taxable_gains_before_sale + mid_gain).total
-                        above_zero = current_expenses + mid_taxes >= mid
-                        lo = np.where(above_zero, mid, lo)
-                        hi = np.where(above_zero, hi, mid)
-                    mid = 0.5 * (lo + hi)
-                    mid_gain = gain_fraction * np.maximum(0.0, np.minimum(mid, sale_cap) - cash_spent_first)
-                    annual_taxes = assess(taxable_gains_before_sale + mid_gain)
+                    def _sale_residual(s: np.ndarray) -> np.ndarray:
+                        g = gain_fraction * np.maximum(0.0, np.minimum(s, sale_cap) - cash_spent_first)
+                        return current_expenses + assess(taxable_gains_before_sale + g).total - s
+
+                    f_lo = _sale_residual(lo)
+                    f_hi = _sale_residual(hi)
+                    # Collapse runs whose root already sits on an endpoint before iterating.
+                    lo_done = np.abs(f_lo) <= 1e-10
+                    hi_done = (~lo_done) & (np.abs(f_hi) <= 1e-10)
+                    hi = np.where(lo_done, lo, hi)
+                    lo = np.where(hi_done, hi, lo)
+                    f_hi = np.where(lo_done, f_lo, f_hi)
+                    f_lo = np.where(hi_done, f_hi, f_lo)
+                    side = np.zeros(num_runs, dtype=int)
+                    prev_probed = np.zeros(num_runs, dtype=bool)
+                    for _ in range(OUTFLOW_TAX_MAX_ITERS):
+                        if np.all(hi - lo <= 2.0 * np.spacing(np.maximum(1.0, np.abs(hi)))):
+                            break
+                        denom = f_lo - f_hi
+                        x = np.where(denom > 0.0, lo + f_lo * (hi - lo) / np.where(denom > 0.0, denom, 1.0), lo)
+                        snap_lo = (hi > lo) & (x <= lo)
+                        snap_hi = (hi > lo) & (x >= hi)
+                        snapped = snap_lo | snap_hi
+                        # On a first float snap, probe 1 ULP inside to collapse immediately if the
+                        # endpoint is already the nearest float64 root; bisect on a repeat snap.
+                        probe = np.where(snap_lo, np.nextafter(lo, hi), np.nextafter(hi, lo))
+                        x = np.where(
+                            snapped,
+                            np.where(prev_probed, 0.5 * (lo + hi), probe),
+                            np.clip(x, lo, hi),
+                        )
+                        prev_probed = snapped & (~prev_probed)
+                        fx = _sale_residual(x)
+                        converged = np.abs(fx) <= 1e-10
+                        pos = fx >= 0.0
+                        # Illinois safeguard: halve the stale endpoint's residual when the same side is hit twice.
+                        f_hi = np.where(pos & (side == 1), 0.5 * f_hi, f_hi)
+                        f_lo = np.where(~pos & (side == -1), 0.5 * f_lo, f_lo)
+                        side = np.where(pos, 1, -1)
+                        lo = np.where(converged | pos, x, lo)
+                        hi = np.where(converged | ~pos, x, hi)
+                        f_lo = np.where(converged | pos, fx, f_lo)
+                        f_hi = np.where(converged | ~pos, fx, f_hi)
+                    best_s = 0.5 * (lo + hi)
+                    best_gain = gain_fraction * np.maximum(0.0, np.minimum(best_s, sale_cap) - cash_spent_first)
+                    annual_taxes = assess(taxable_gains_before_sale + best_gain)
             # Pension lump-sum taxes were already deducted at source in month 0
             total_taxes = annual_taxes.total
             net_cash_flow = current_expenses + total_taxes # AHV already added to cash monthly

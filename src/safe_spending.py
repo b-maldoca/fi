@@ -2,9 +2,10 @@
 
 The search reruns `run_simulation` on the *same* return and inflation paths for each candidate
 spending level (common random numbers), so the success rate is a deterministic function of the
-spending level. It is assumed to be non-increasing in spending, which holds for all spending
-strategies in practice (more spending never leaves more money): an exponential search brackets the
-answer around the current expenses, then a bisection narrows it to a multiple of `tolerance`.
+spending level. It is treated as non-increasing in spending (isolated single-step reversals can
+occur near watermark thresholds, e.g. Smart Cash Buffer or Dynamic Floor & Ceiling, though the
+returned value always satisfies the target): an exponential search brackets the answer around the
+current expenses, then a bisection narrows it to a multiple of `tolerance`.
 """
 
 from __future__ import annotations
