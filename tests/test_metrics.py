@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from src.metrics import (
     OUTCOME_DEPLETED,
@@ -6,16 +7,20 @@ from src.metrics import (
     OUTCOME_NEVER_BREACHED,
     OUTCOME_RECOVERED,
     RICH_MULTIPLE,
+    annual_effective_tax_rate,
+    annual_income_tax_rate,
     beginning_of_year_withdrawal_rate,
     classify_outcome,
     classify_path_outcomes,
     compute_success_mask,
     compute_survival_curves,
     cumulative_inflation,
+    effective_tax_rate,
     first_depletion_year,
     first_shortfall_year,
     format_depletion_label,
     format_shortfall_label,
+    funded_outflows,
     min_real_net_worth,
     real_final_net_worth,
     summarize_failure_timing,
@@ -163,8 +168,6 @@ def test_first_depletion_year_and_format_label():
 
 
 def test_summarize_failure_timing_and_survival_curves():
-    import pytest
-
     # 3 years (ages 60, 61, 62), 4 runs, start_age = 60, initial_net_worth = 100, target = 50% (50 CHF real)
     # Run 0: ends at 80 (Success)
     # Run 1: ends at 30, never <= 0 (Target Shortfall)
@@ -203,8 +206,6 @@ def test_summarize_failure_timing_and_survival_curves():
 
 
 def test_age_64_bridge_depletion_and_post_bankruptcy_ahv_recovery_partition():
-    import pytest
-
     # Start at age 64 (2 years: Age 64 pre-AHV, Age 65 AHV + Pillar 2):
     # Run 0: liquid depletes during Age 64 (-30k) while Pillar 2 keeps total NW > 0 (+470k) -> pre-65 liquid depletion!
     # Run 1: total NW depletes during Age 64 (-5k), then recovers via generous AHV at Age 65 (+60k > 50k target) -> MUST count as Depleted, NOT Success!
@@ -318,8 +319,6 @@ def test_worst_path_order_tie_breaks_by_final_real_within_groups():
 
 
 def test_funded_outflows_exclude_unpaid_amounts_of_depleted_runs():
-    from src.metrics import funded_outflows
-
     history = {
         "expenses_paid": np.array([[60_000.0], [60_000.0], [60_000.0]]),
         "taxes_paid": np.array([[1_000.0], [1_000.0], [1_000.0]]),
@@ -336,8 +335,6 @@ def test_funded_outflows_exclude_unpaid_amounts_of_depleted_runs():
 
 
 def test_annual_effective_and_income_tax_rates():
-    from src.metrics import annual_effective_tax_rate, annual_income_tax_rate
-
     # Switzerland-style history: income_tax is after DA-1 credit; wealth_tax, ahv_contributions and
     # us_withholding_tax are excluded from annual_income_tax_rate but included in annual_effective_tax_rate.
     ch_history = {
@@ -381,8 +378,6 @@ def test_annual_effective_and_income_tax_rates():
 
     # Regression: IEEE-754 cancellation when `deficit == float(expenses + taxes)` (`51005.0 + 540.653`)
     # must not leave a ~1.6e-12 tax residual that divides by itself to produce a 100% effective tax rate.
-    from src.metrics import effective_tax_rate
-
     exp_due = np.array([[51_005.0]])
     tax_due = np.array([[540.653]])
     unfunded = {

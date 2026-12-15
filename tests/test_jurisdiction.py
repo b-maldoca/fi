@@ -1,3 +1,5 @@
+"""Unit tests for country registry/dispatch, Swiss jurisdiction rules, deflation indexation, and DA-1."""
+
 import numpy as np
 import pytest
 
@@ -5,12 +7,14 @@ from src.jurisdiction import (
     COUNTRY_DEFAULTS,
     STATE_PENSION_AGE,
     SUPPORTED_COUNTRIES,
+    Austria,
     Switzerland,
     get_jurisdiction,
     year_0_tax_assessment,
 )
 from src.simulation_engine import (
     SimConfig,
+    estimate_year_0_tax_breakdown,
     estimate_year_0_taxes,
     run_simulation,
 )
@@ -19,13 +23,15 @@ from src.tax_engine import (
     ZURICH_CITY_MUNICIPAL_MULTIPLIER,
     calculate_ahv_non_worker,
     calculate_capital_withdrawal_tax,
+    calculate_foreign_tax_credit,
     calculate_income_tax,
     calculate_wealth_tax,
 )
+from tests.helpers import make_config
 
 
 def _config(**overrides) -> SimConfig:
-    params = dict(
+    defaults = dict(
         num_runs=3,
         duration_years=8,
         inflation_mean=0.02,
@@ -41,8 +47,7 @@ def _config(**overrides) -> SimConfig:
         annual_base_expenses=70_000.0,
         monthly_ahv_pension=2_000.0,
     )
-    params.update(overrides)
-    return SimConfig(**params)
+    return make_config(**(defaults | overrides))
 
 
 def test_country_defaults_and_registry():
@@ -119,7 +124,7 @@ def test_switzerland_no_ahv_contributions_from_pension_age():
     )
     assert taxes.components["ahv_contributions"][0] == 0.0
     expected_income = calculate_income_tax(44_000.0, ZURICH_CANTONAL_MULTIPLIER, ZURICH_CITY_MUNICIPAL_MULTIPLIER)
-    assert np.isclose(taxes.components["income_tax"][0], expected_income)
+    assert taxes.components["income_tax"][0] == pytest.approx(expected_income)
 
 
 def test_switzerland_liquidate_pensions_schedule_and_tax():
@@ -129,17 +134,14 @@ def test_switzerland_liquidate_pensions_schedule_and_tax():
     pillar_3a = [np.full(2, 40_000.0), np.full(2, 40_000.0)]
     ones = np.ones(2)
 
-    # Age 59: nothing due.
     liq = ch.liquidate_pensions(cfg, pillar_2, pillar_3a, 59, ones)
     assert np.all(liq.gross == 0.0) and np.all(liq.tax == 0.0)
 
-    # Age 60: only the first 3a account.
     liq = ch.liquidate_pensions(cfg, pillar_2, pillar_3a, 60, ones)
     np.testing.assert_allclose(liq.gross, 40_000.0)
     np.testing.assert_allclose(liq.tax, calculate_capital_withdrawal_tax(40_000.0))
     assert np.all(pillar_3a[0] == 0.0) and np.all(pillar_3a[1] == 40_000.0)
 
-    # Age 65: remaining 3a account plus Pillar 2 in one taxable event.
     liq = ch.liquidate_pensions(cfg, pillar_2, pillar_3a, 65, ones)
     np.testing.assert_allclose(liq.gross, 340_000.0)
     np.testing.assert_allclose(liq.tax, calculate_capital_withdrawal_tax(340_000.0))
@@ -149,13 +151,11 @@ def test_switzerland_liquidate_pensions_schedule_and_tax():
 def test_day_1_pension_payout_and_year_0_liquid_wealth():
     ch = Switzerland()
     assert ch.day_1_pension_payout(_config(start_age=59)) == (0.0, 0.0)
-    # 60-64: the first eligible 3a account; from 65: Pillar 2 and every 3a account as one event.
     for age, gross in ((60, 40_000.0), (65, 380_000.0)):
         cfg = _config(start_age=age)
         tax = float(calculate_capital_withdrawal_tax(gross))
         assert ch.day_1_pension_payout(cfg) == pytest.approx((gross, tax))
         assert ch.year_0_liquid_wealth(cfg) == pytest.approx(1_500_000.0 + gross - tax)
-        # The simulated first year pays exactly this tax at source, on top of the annual taxes.
         history = run_simulation(_config(start_age=age, num_runs=1, duration_years=1), np.zeros((1, 12, 5)), np.zeros((1, 1)))
         annual = sum(float(v[0, 0]) for v in history["tax_components"].values())
         assert history["taxes_paid"][0, 0] - annual == pytest.approx(tax)
@@ -165,26 +165,11 @@ def test_day_1_pension_payout_and_year_0_liquid_wealth():
 
 def test_switzerland_year_0_estimate_matches_public_estimate():
     cfg = _config(rebalance_strategy="Yearly", start_age=45)
-    weights = np.array([cfg.alloc_us_stocks, cfg.alloc_non_us_stocks, cfg.alloc_chf_cash, cfg.alloc_gold, cfg.alloc_bitcoin])
+    weights = cfg.base_weights()
     ch = Switzerland()
     init_wealth = ch.year_0_liquid_wealth(cfg)
-    assert init_wealth == cfg.initial_liquid_wealth  # no Day-1 pension payout before 60
+    assert init_wealth == cfg.initial_liquid_wealth
     assert float(year_0_tax_assessment(ch, cfg, init_wealth, weights).total[0]) == estimate_year_0_taxes(cfg)
-
-
-def test_explicit_country_ch_matches_default():
-    rng = np.random.default_rng(3)
-    returns = rng.normal(0.005, 0.04, size=(3, 8 * 12, 5))
-    inflation = rng.normal(0.02, 0.01, size=(3, 8))
-    default = run_simulation(_config(), returns, inflation)
-    explicit = run_simulation(_config(country="CH"), returns, inflation)
-    for key, value in default.items():
-        if isinstance(value, dict):
-            assert value.keys() == explicit[key].keys()
-            for sub, arr in value.items():
-                np.testing.assert_array_equal(arr, explicit[key][sub])
-        else:
-            np.testing.assert_array_equal(np.asarray(value), np.asarray(explicit[key]))
 
 
 # --------------------------------------------------------------------------- bracket indexation in deflation
@@ -196,22 +181,19 @@ def _capture_bracket_factors(monkeypatch, cls, config, inflation):
     original = cls.assess_annual_taxes
 
     def spy(self, cfg, **kwargs):
-        # The Austrian engine re-assesses during the year-end sale; keep the first call per year.
         seen.setdefault(kwargs["current_age"], kwargs["bracket_factors"].copy())
         return original(self, cfg, **kwargs)
 
     monkeypatch.setattr(cls, "assess_annual_taxes", spy)
-    months = config.duration_years * 12
-    run_simulation(config, np.zeros((config.num_runs, months, 5)), inflation)
+    run_simulation(config, np.zeros((config.num_runs, config.duration_years * 12, 5)), inflation)
     return np.array([seen[age] for age in sorted(seen)])
 
 
 def test_swiss_brackets_follow_cpi_high_water_mark(monkeypatch):
-    # Art. 39 Abs. 2 DBG: no downward adjustment; the next one is measured from the last adjustment.
     cfg = _config(num_runs=1, duration_years=4, initial_pillar_2=0.0, initial_pillar_3a_accounts=[])
     inflation = np.array([[0.10, -0.10, 0.05, 0.10]])
     factors = _capture_bracket_factors(monkeypatch, Switzerland, cfg, inflation)
-    cpi = np.cumprod(1.0 + inflation[0])  # 1.10, 0.99, 1.0395, 1.14345
+    cpi = np.cumprod(1.0 + inflation[0])
     np.testing.assert_allclose(factors[:, 0], [1.10, 1.10, 1.10, cpi[3]])
 
 
@@ -219,18 +201,11 @@ def test_swiss_partial_indexation_high_water_mark(monkeypatch):
     cfg = _config(num_runs=1, duration_years=3, initial_pillar_2=0.0, initial_pillar_3a_accounts=[], bracket_indexation=0.5)
     inflation = np.array([[0.10, -0.10, 0.20]])
     factors = _capture_bracket_factors(monkeypatch, Switzerland, cfg, inflation)
-    # Half-indexed level: 1.05, 0.9975, 1.09725 -> high-water mark 1.05, 1.05, 1.09725.
     np.testing.assert_allclose(factors[:, 0], [1.05, 1.05, 1.05 * 0.95 * 1.10])
 
 
 def test_austrian_brackets_skip_deflation_years(monkeypatch):
-    # § 33a EStG: only positive inflation is passed on (2/3 by default); deflation years are skipped.
-    from src.jurisdiction import Austria
-
-    cfg = SimConfig(
-        country="AT", num_runs=1, duration_years=3, inflation_mean=0.0, inflation_std=0.0, start_age=40,
-        dividend_yield=0.0, initial_liquid_wealth=1_000_000.0, alloc_us_stocks=1.0, annual_base_expenses=40_000.0,
-    )
+    cfg = make_config(country="AT", duration_years=3, initial_liquid_wealth=1_000_000.0, annual_base_expenses=40_000.0)
     inflation = np.array([[0.06, -0.10, 0.03]])
     factors = _capture_bracket_factors(monkeypatch, Austria, cfg, inflation)
     np.testing.assert_allclose(factors[:, 0], [1.04, 1.04, 1.04 * 1.02])
@@ -238,8 +213,6 @@ def test_austrian_brackets_skip_deflation_years(monkeypatch):
 
 @pytest.mark.parametrize("country", ["CH", "AT"])
 def test_brackets_never_decrease_under_random_inflation(monkeypatch, country):
-    from src.jurisdiction import Austria
-
     extra = {} if country == "CH" else dict(initial_pillar_2=0.0, initial_pillar_3a_accounts=[])
     cfg = _config(country=country, num_runs=50, duration_years=20, **extra)
     inflation = np.random.default_rng(0).normal(0.01, 0.04, (50, 20))
@@ -269,12 +242,10 @@ def _assess_us(cfg, us_dividends, other_dividends=0.0, interest=0.0, pension=0.0
 
 
 def test_da1_credit_is_capped_at_swiss_tax_on_the_us_dividends():
-    from src.tax_engine import calculate_foreign_tax_credit
-
     cfg = _config()
     us = np.array([20_000.0, 200_000.0])
     taxes = _assess_us(cfg, us, age=STATE_PENSION_AGE, pension=24_000.0)
-    taxable = us + 24_000.0  # gross dividends + pension (no AHV contributions from 65)
+    taxable = us + 24_000.0
     gross_tax = calculate_income_tax(taxable, cfg.cantonal_multiplier, cfg.municipal_multiplier)
     withheld = 0.15 * us
     credit = np.minimum(withheld, us * gross_tax / taxable)
@@ -285,15 +256,12 @@ def test_da1_credit_is_capped_at_swiss_tax_on_the_us_dividends():
     np.testing.assert_allclose(taxes.details["taxable_income"], taxable)
     np.testing.assert_allclose(taxes.total, sum(taxes.components.values()))
     np.testing.assert_allclose(calculate_foreign_tax_credit(withheld, us, gross_tax, taxable), credit)
-    # Low income: the average Swiss rate is below 15%, so part of the withholding is lost. High
-    # income: the average rate exceeds 15% and the withholding is credited in full.
     assert credit[0] < withheld[0]
     assert credit[1] == pytest.approx(withheld[1])
 
 
 def test_da1_credit_needs_chf_100_of_withholding_else_dividends_are_taxed_net():
     cfg = _config()
-    # 600 * 15% = 90 < CHF 100: no credit, dividends declared net of the withholding.
     taxes = _assess_us(cfg, 600.0, other_dividends=40_000.0, age=STATE_PENSION_AGE)
     expected = calculate_income_tax(40_000.0 + 510.0, cfg.cantonal_multiplier, cfg.municipal_multiplier)
     assert taxes.details["foreign_tax_credit"][0] == 0.0
@@ -318,30 +286,27 @@ def test_zero_withholding_rate_reproduces_the_model_without_withholding():
     on = run_simulation(_config(), returns, inflation)
     assert "us_withholding_tax" not in off["tax_components"]
     np.testing.assert_array_equal(off["tax_details"]["foreign_tax_credit"], 0.0)
-    # The withholding net of the credit is an extra cost.
     lost = on["tax_components"]["us_withholding_tax"] - on["tax_details"]["foreign_tax_credit"]
     assert np.all(lost >= -1e-9) and np.any(lost > 0.0)
     assert on["net_worth"][-1].sum() < off["net_worth"][-1].sum()
 
 
-def test_us_withholding_rate_is_validated():
-    with pytest.raises(ValueError, match="us_dividend_withholding_rate"):
-        _config(us_dividend_withholding_rate=1.0)
-    with pytest.raises(ValueError, match="us_withholding_credit"):
-        _config(us_withholding_credit="yes")
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"rebalance_strategy": "Cash Tent", "start_age": 45},
+        {"rebalance_strategy": "Yearly", "start_age": 66},
+        {"country": "AT", "initial_pillar_2": 0.0, "initial_pillar_3a_accounts": [], "start_age": 45},
+    ],
+)
+def test_year_0_breakdown_matches_estimate_and_components(overrides):
+    cfg = _config(**overrides)
+    y0 = estimate_year_0_tax_breakdown(cfg)
+    assert float(y0.total[0]) == estimate_year_0_taxes(cfg)
+    assert float(y0.total[0]) == pytest.approx(sum(float(v[0]) for v in y0.components.values()))
 
 
-def test_year_0_breakdown_matches_estimate_and_components():
-    from src.simulation_engine import estimate_year_0_tax_breakdown
-
-    for cfg in (
-        _config(rebalance_strategy="Cash Tent", start_age=45),
-        _config(rebalance_strategy="Yearly", start_age=66),
-        _config(country="AT", initial_pillar_2=0.0, initial_pillar_3a_accounts=[], start_age=45),
-    ):
-        y0 = estimate_year_0_tax_breakdown(cfg)
-        assert float(y0.total[0]) == estimate_year_0_taxes(cfg)
-        assert float(y0.total[0]) == pytest.approx(sum(float(v[0]) for v in y0.components.values()))
+def test_year_0_breakdown_includes_us_withholding_and_da1_credit():
     ch = estimate_year_0_tax_breakdown(_config(rebalance_strategy="Yearly", start_age=45))
     us_dividends = 1_500_000.0 * 0.6 * 0.02
     assert ch.components["us_withholding_tax"][0] == pytest.approx(0.15 * us_dividends)
@@ -349,9 +314,6 @@ def test_year_0_breakdown_matches_estimate_and_components():
 
 
 def test_da1_credit_never_makes_income_tax_negative():
-    # Large wealth -> AHV non-worker contribution near the maximum, deducted from income: the
-    # taxable income falls below the US dividends, so the credit is capped at the whole Swiss tax
-    # (never exceeding `income_tax` even by 1 ULP of `a * (b / a)` rounding).
     cfg = _config(initial_liquid_wealth=8_000_000.0)
     us = np.linspace(35_000.0, 65_000.0, 200)
     taxes = Switzerland().assess_annual_taxes(

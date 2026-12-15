@@ -150,21 +150,29 @@ Equities, gold and Bitcoin use the same sources as the CHF build, converted to E
 │   ├── fetch_source_data_at.py         # Network: BIS, ECB, Statistik Austria -> Austrian / EUR CSVs in data/
 │   └── build_historic_returns.py       # Offline: data/ -> src/historic_returns.py (--currency EUR -> src/historic_returns_eur.py)
 ├── tests/
-│   ├── test_simulation_engine.py       # Unit & integration tests for simulation engine and return generators
-│   ├── test_tax_engine.py              # Unit tests for income, wealth, capital withdrawal, and AHV taxes
-│   ├── test_jurisdiction.py            # Country registry/validation and Swiss rules behind the Jurisdiction interface
-│   ├── test_tax_engine_at.py           # Austrian tax rules: BMF golden tests + hand-computed statutory examples
-│   ├── test_austria_engine.py          # Austria inside run_simulation (KESt on realized gains, health insurance, pension)
-│   ├── test_cost_basis.py              # Average-cost basis helpers and realized/unrealized gain tracking in the engine
-│   ├── test_data_pipeline.py           # CSV sanity & Historic Backtesting cohort-alignment tests
+│   ├── helpers.py                      # Shared `make_config` helper for simulation tests
+│   ├── test_sim_config.py              # `SimConfig` defaults, validation, and matrix shape checks
+│   ├── test_monte_carlo.py             # Parametric Monte Carlo returns, correlations, inflation, lognormal calibration
+│   ├── test_historic_returns.py        # Historic CHF matrices, stationary bootstrap, PPP adjustment, Bitcoin copula
 │   ├── test_historic_returns_eur.py    # EUR series and their Swiss-data stand-in segments
-│   ├── test_metrics.py                 # Unit tests for src/metrics.py
-│   ├── test_safe_spending.py           # Highest safe spending search and the effective tax rate
-│   └── test_app.py                     # Streamlit AppTest smoke tests for app.py (both countries + switching)
+│   ├── test_data_pipeline.py           # CSV sanity, provenance pins, package exports, build sync, cohort alignment
+│   ├── test_pensions.py                # Swiss Pillar 2/3a liquidations, AHV, watermark, cash interest tax
+│   ├── test_cash_tent.py               # Cash Tent glidepath target weights and Year-0 tax estimation
+│   ├── test_rebalancing.py             # Monthly/Quarterly/Threshold rebalancing, Smart Cash Buffer, bankruptcy
+│   ├── test_spending.py                # Dynamic Floor & Ceiling and Vanguard Dynamic spending strategies
+│   ├── test_bracket_indexation.py      # Inflation-indexed Swiss tax brackets and AHV step scaling
+│   ├── test_tax_engine.py              # Unit & ESTV 2026 golden tests for Swiss income, wealth, capital withdrawal, AHV
+│   ├── test_tax_engine_at.py           # Austrian tax rules: BMF 2026 golden tests + hand-computed statutory examples
+│   ├── test_jurisdiction.py            # Country registry/validation, deflation indexation, and Swiss DA-1 rules
+│   ├── test_austria_engine.py          # Austria inside `run_simulation` (KESt, outflow solver, health insurance, pension)
+│   ├── test_cost_basis.py              # Average-cost basis helpers and realized/unrealized gain tracking
+│   ├── test_metrics.py                 # Unit tests for `src/metrics.py`
+│   ├── test_safe_spending.py           # Highest safe spending search and lifetime effective tax rate
+│   └── test_app.py                     # Streamlit AppTest UI smoke tests (`@pytest.mark.slow`)
 ├── docs/
 │   ├── prd_early_retirement_calc.md    # Product Requirement Document (PRD)
 │   └── design_doc_early_retirement.md  # Technical Design Document (DD)
-├── conftest.py                         # Puts the repo root on `sys.path` so tests can `import src`
+├── pyproject.toml                      # Pytest (`pythonpath`, `slow` marker) and Ruff configuration
 ├── requirements.txt                    # Python dependencies
 ├── AGENTS.md                           # Repository rules for coding agents (doc lockstep, scope decisions)
 ├── .gemini/skills/doc-lockstep/        # Agent skill: checklist for keeping README, PRD and DD in sync
@@ -207,7 +215,12 @@ The app will open in your browser at `http://localhost:8501`.
 
 ### Running Tests
 
-Execute the test suite using `pytest`:
+Execute the fast unit/integration test suite (skips Streamlit `AppTest` UI tests):
+```bash
+./venv/bin/pytest -m "not slow"
+```
+
+Execute the full test suite including Streamlit UI tests:
 ```bash
 ./venv/bin/pytest
 ```

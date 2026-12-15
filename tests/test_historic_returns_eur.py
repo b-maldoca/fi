@@ -96,8 +96,15 @@ def test_post_1957_fx_is_market_rate():
     np.testing.assert_allclose(implied_fx, expected, atol=1e-6)
 
 
-def test_historic_real_eur_appreciation_is_within_plausible_range():
-    assert 0.0 < eur.HISTORIC_REAL_EUR_APPRECIATION < 0.02
+def test_historic_real_eur_appreciation_is_derived_from_data():
+    us_cpi = _load_monthly("us_cpi.csv")
+    y0, y1 = int(eur.HISTORIC_YEARS[0]) - 1, int(eur.HISTORIC_YEARS[-1])
+    n = y1 - y0
+    fx_cum = float(np.prod(1.0 + eur.HISTORIC_RETURNS_US_EUR) / np.prod(1.0 + eur.HISTORIC_RETURNS_US_USD))
+    ppp_cum = float(np.prod(1.0 + eur.HISTORIC_AUSTRIAN_INFLATION)) / float(_dec(us_cpi, y1) / _dec(us_cpi, y0))
+    expected = 1.0 - (fx_cum / ppp_cum) ** (1.0 / n)
+    assert abs(eur.HISTORIC_REAL_EUR_APPRECIATION - expected) < 5e-5
+    assert 0.005 < eur.HISTORIC_REAL_EUR_APPRECIATION < 0.007
 
 
 def test_return_generators_api():
