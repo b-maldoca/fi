@@ -15,7 +15,7 @@ from src.historic_returns import (
     POLITIS_WHITE_BLOCK_YEARS,
     compute_effective_sample_size,
 )
-from src.jurisdiction import COUNTRY_DEFAULTS
+from src.jurisdiction import COUNTRY_DEFAULTS, get_jurisdiction
 from src.metrics import (
     RICH_MULTIPLE,
     annual_effective_tax_rate,
@@ -88,6 +88,24 @@ _HISTORY = {
     ),
 }
 COUNTRY_LABELS = {"Switzerland (Zurich)": "CH", "Austria": "AT"}
+# Options of the "US Dividend Withholding Tax" input (Switzerland): (withholding rate, DA-1 credit).
+US_WITHHOLDING_OPTIONS = {
+    "US-domiciled (15% withheld, DA-1 credit)": (US_DIVIDEND_WITHHOLDING_RATE, True),
+    "Ireland-domiciled ETF (15% lost in the fund)": (US_DIVIDEND_WITHHOLDING_RATE, False),
+    "Ignore US withholding tax": (0.0, True),
+}
+# Inputs shown in only one country (session key -> default). Streamlit drops the state of a widget
+# that is not rendered, so they are re-assigned on every run (see below) to survive a country
+# round trip. Their widgets take the value from Session State only (no `value=`).
+COUNTRY_ONLY_INPUT_DEFAULTS = {
+    "initial_pillar_2_input": 450_000,
+    "num_pillar_3a_input": 5,
+    "pillar_3a_balance_input": 20_000,
+    "us_withholding_choice": next(iter(US_WITHHOLDING_OPTIONS)),
+    "municipal_multiplier_pct": ZURICH_CITY_MUNICIPAL_MULTIPLIER * 100.0,
+    "health_insurance_monthly_input": float(HEALTH_SELF_INSURANCE_MONTHLY),
+    "health_insurance_real_growth_pct": round(HEALTH_SELF_INSURANCE_REAL_GROWTH * 100.0, 2),
+}
 SWISS_PROXY_NOTE = (
     f"Austrian history: {HISTORIC_YEARS[0]}–{_hr_eur.SWISS_PROXY_LAST_YEAR} uses Swiss inflation and Swiss "
     "savings-rate data (no usable Austrian data exists) with a PPP-implied EUR/USD rate; "
@@ -106,6 +124,7 @@ def _mc_matrices(
     vol_eq: float,
     vol_gold: float,
     vol_btc: float,
+    gold_equity_corr: float,
 ) -> tuple[np.ndarray, np.ndarray]:
     ret_mat = generate_monte_carlo_returns(
         num_runs=config.num_runs,
@@ -120,6 +139,7 @@ def _mc_matrices(
         vol_btc=vol_btc,
         seed=config.seed,
         btc_equity_corr=config.btc_equity_corr,
+        gold_equity_corr=gold_equity_corr,
     )
     inf_mat = generate_monte_carlo_inflation(
         num_runs=config.num_runs,
@@ -282,6 +302,9 @@ if st.session_state.get("_last_country") != COUNTRY:
     st.session_state["_last_ppp_for_mc"] = None
     for _flag in ("_user_edited_mc_ret_us", "_user_edited_mc_ret_exus", "_user_edited_mc_ret_gold"):
         st.session_state[_flag] = False
+# Seed the country-only inputs and keep their values alive while they are hidden.
+for _key, _default in COUNTRY_ONLY_INPUT_DEFAULTS.items():
+    st.session_state[_key] = st.session_state.get(_key, _default)
 
 st.title("Austria Early Retirement Simulator" if IS_AT else "Zurich Early Retirement Simulator")
 if IS_AT:
@@ -338,18 +361,18 @@ if IS_AT:
     # Swiss-only pension vehicles (Austrian occupational pensions are out of scope).
     initial_pillar_2, num_pillar_3a, pillar_3a_balance = 0, 0, 0
 else:
-    initial_pillar_2 = st.sidebar.number_input("Pillar 2 (Freizügigkeitskonto)", value=450_000, min_value=0, step=50_000, help="The current balance of your Swiss Pillar 2 pension. Assumed to be 100% invested in equities (proportional to your US vs Non-US target allocation). Withdrawn at age 65.")
+    initial_pillar_2 = st.sidebar.number_input("Pillar 2 (Freizügigkeitskonto)", key="initial_pillar_2_input", min_value=0, step=50_000, help="The current balance of your Swiss Pillar 2 pension. Assumed to be 100% invested in equities (proportional to your US vs Non-US target allocation). Withdrawn at age 65.")
 
     num_pillar_3a = st.sidebar.number_input(
         "Number of Pillar 3a Accounts",
-        value=5,
+        key="num_pillar_3a_input",
         min_value=0,
         max_value=5,
         help="How many separate Pillar 3a accounts you hold. Liquidated sequentially starting 5 years before age 65 to minimize taxes.",
     )
     pillar_3a_balance = st.sidebar.number_input(
         "Balance per Pillar 3a Account (CHF)",
-        value=20_000,
+        key="pillar_3a_balance_input",
         min_value=0,
         step=5_000,
         disabled=(int(num_pillar_3a) == 0),
@@ -412,25 +435,12 @@ spending_strategy = st.sidebar.selectbox(
 total_start_nw = initial_liquid_wealth + initial_pillar_2 + sum(pillar_3a_accounts)
 cantonal_multiplier = ZURICH_CANTONAL_MULTIPLIER  # Zurich Cantonal Steuerfuss for 2026
 
-# Options of the "US Dividend Withholding Tax" input (Switzerland): (withholding rate, DA-1 credit).
-US_WITHHOLDING_OPTIONS = {
-    "US-domiciled (15% withheld, DA-1 credit)": (US_DIVIDEND_WITHHOLDING_RATE, True),
-    "Ireland-domiciled ETF (15% lost in the fund)": (US_DIVIDEND_WITHHOLDING_RATE, False),
-    "Ignore US withholding tax": (0.0, True),
-}
-
 
 def _live_us_withholding() -> tuple[float, bool]:
     """Current US withholding setting (the input is rendered further down the sidebar)."""
     if IS_AT:
         # Austria credits the 15% US withholding tax against the 27.5% KESt (PRD §8.2): no effect.
         return US_DIVIDEND_WITHHOLDING_RATE, True
-    # Streamlit drops the state of a widget that is not rendered, so an Austria round trip would
-    # reset the choice; it is kept in a plain session key and restored before the widget is created.
-    if "us_withholding_choice" not in st.session_state:
-        st.session_state["us_withholding_choice"] = st.session_state.get(
-            "_us_withholding_saved", next(iter(US_WITHHOLDING_OPTIONS))
-        )
     return US_WITHHOLDING_OPTIONS[st.session_state["us_withholding_choice"]]
 
 
@@ -601,7 +611,6 @@ else:
 dividend_yield = st.sidebar.number_input("Dividend Yield (%)", value=1.5, min_value=0.0, step=0.1, format="%.1f", key="dividend_yield_pct", help="Expected annual dividend yield on US and Non-US equity holdings.") / 100.0
 
 if not IS_AT:
-    _live_us_withholding()  # restores a choice kept across an Austria round trip
     st.sidebar.selectbox(
         "US Dividend Withholding Tax",
         list(US_WITHHOLDING_OPTIONS),
@@ -620,7 +629,6 @@ if not IS_AT:
             "Non-US dividends are modelled without foreign withholding tax."
         ),
     )
-    st.session_state["_us_withholding_saved"] = st.session_state["us_withholding_choice"]
 us_withholding_rate, us_withholding_credit = _live_us_withholding()
 
 
@@ -670,6 +678,9 @@ _hist_gold_mean, _hist_gold_vol = historic_lognormal_params(
 _hist_cash_mean = float(np.mean(HIST.cash))
 _hist_infl_mean = float(np.mean(HIST.inflation))
 _hist_infl_std = float(np.std(HIST.inflation, ddof=1))
+# Gold / US equity shock coupling of the Monte Carlo engine: the historic annual correlation in the
+# home currency (CHF 0.08, EUR -0.03). Not affected by the PPP rescaling above.
+_hist_gold_equity_corr = round(float(np.corrcoef(HIST.us, HIST.gold)[0, 1]), 2)
 # One volatility input drives both equity sleeves, so default it to the average of the two histories.
 _hist_eq_vol = (_hist_us_vol + _hist_exus_vol) / 2.0
 _ppp_basis = f"at {real_fx_appreciation * 100:+.2f}%/yr real {CCY} appreciation beyond PPP"
@@ -693,7 +704,8 @@ st.sidebar.subheader(
         f"{_us_home_cagr:.1f}% in {CCY} due to currency drag; Non-US Stocks {_exus_home_cagr:.1f}% in {CCY}. "
         "Stock means, volatilities, gold and inflation defaults are calibrated to that history (arithmetic means, "
         "log-return vols for assets); the US, Non-US and Gold means are taken from the history rescaled to the "
-        f"Currency / PPP Assumption above, so all three engines share one FX assumption. Only {CCY} cash stays "
+        f"Currency / PPP Assumption above, so all three engines share one FX assumption. Gold is coupled to US "
+        f"equity shocks at the historic annual correlation in {CCY} ({_hist_gold_equity_corr:+.2f}). Only {CCY} cash stays "
         f"forward-looking (today's {'Austrian' if IS_AT else 'near-zero Swiss'} savings rates and Year 0 taxable "
         "interest), with historic values in each field's help."
     ),
@@ -741,6 +753,7 @@ ret_cash = st.sidebar.number_input(f"{CCY} Cash Nominal Mean (%)", min_value=_mi
 ret_gold = st.sidebar.number_input("Gold Nominal Mean (%)", key="mc_ret_gold_pct", min_value=_min_ret_pct, step=0.1, format="%.1f", on_change=_mark_mc_gold_edited, help=f"Expected nominal arithmetic mean return for Gold in {CCY} terms. Default = history under the PPP assumption above." + _hist_help(_hist_gold_mean, foreign=True)) / 100.0
 ret_btc = st.sidebar.number_input(
     "Bitcoin Nominal Mean (%)",
+    key="ret_btc_pct",  # stable key: the help text names the currency, which would reset the input on a country switch
     value=float(BITCOIN_NOMINAL_MEAN * 100.0),
     min_value=_min_ret_pct,
     step=0.1,
@@ -823,7 +836,6 @@ if IS_AT:
     ) / 100.0
     health_insurance_monthly = st.sidebar.number_input(
         "Health Self-Insurance (EUR/month, § 16 ASVG)",
-        value=float(HEALTH_SELF_INSURANCE_MONTHLY),
         min_value=0.0,
         step=10.0,
         format="%.2f",
@@ -838,7 +850,6 @@ if IS_AT:
     )
     health_insurance_real_growth = st.sidebar.number_input(
         "Health Insurance Real Growth (%/yr above CPI)",
-        value=round(HEALTH_SELF_INSURANCE_REAL_GROWTH * 100.0, 2),
         min_value=-5.0,
         max_value=5.0,
         step=0.1,
@@ -853,7 +864,7 @@ if IS_AT:
     ) / 100.0
 else:
     st.sidebar.subheader("Zurich Tax Location")
-    municipal_multiplier = st.sidebar.number_input("Municipal Multiplier (Steuerfuss, %)", value=ZURICH_CITY_MUNICIPAL_MULTIPLIER * 100.0, min_value=0.0, step=0.1, format="%.1f", key="municipal_multiplier_pct", help="Your municipal tax multiplier (Steuerfuss) in Zurich (e.g. 119% for City of Zurich).") / 100.0
+    municipal_multiplier = st.sidebar.number_input("Municipal Multiplier (Steuerfuss, %)", min_value=0.0, step=0.1, format="%.1f", key="municipal_multiplier_pct", help="Your municipal tax multiplier (Steuerfuss) in Zurich (e.g. 119% for City of Zurich).") / 100.0
     bracket_indexation = st.sidebar.number_input(
         "Tax Bracket Indexation (% of CPI)",
         key="bracket_indexation_pct",
@@ -921,7 +932,7 @@ config_mc = create_config(mc_num_runs, mc_inflation=True)
 config_boot = create_config(boot_num_runs, mc_inflation=False)
 config_hist = create_config(hist_num_runs, mc_inflation=False)
 
-mc_args = (ret_us, ret_non_us, ret_cash, ret_gold, ret_btc, vol_eq, vol_gold, vol_btc)
+mc_args = (ret_us, ret_non_us, ret_cash, ret_gold, ret_btc, vol_eq, vol_gold, vol_btc, _hist_gold_equity_corr)
 boot_args = (boot_block_years, ret_btc, vol_btc)
 hist_args = (ret_btc, vol_btc)
 with st.spinner('Running Monte Carlo simulations...'):
@@ -1034,7 +1045,7 @@ def render_results(
     safe_result: SafeSpendingResult | None = None,
 ):
     header_tooltips = {
-        "Historic Backtesting": f"Replays exact contiguous historical sequences (e.g. 1928–1978, 1929–1979) from {len(HISTORIC_YEARS)} years of historical {HIST.data_label}{(" (" + SWISS_PROXY_NOTE + ")") if IS_AT else ""}. Because rolling multi-decade cohorts overlap heavily, effective sample size N_eff = T / D is surfaced alongside a 90% Wilson confidence band, and tail lines show Worst/Best Cohort instead of unsupported 5th/95th percentiles.",
+        "Historic Backtesting": f"Replays exact contiguous historical sequences (e.g. 1928–1977, 1929–1978) from {len(HISTORIC_YEARS)} years of historical {HIST.data_label}{(" (" + SWISS_PROXY_NOTE + ")") if IS_AT else ""}. Because rolling multi-decade cohorts overlap heavily, effective sample size N_eff = T / D is surfaced alongside a 90% Wilson confidence band, and tail lines show Worst/Best Cohort instead of unsupported 5th/95th percentiles.",
         "Historic Bootstrapping": "Creates thousands of distinct retirement scenarios using the Politis–Romano (1994) Stationary Bootstrap with circular wrap-around and geometric block lengths (default mean 5 years). Preserves intra-year and multi-year macroeconomic cycles while sampling all historical years with equal 1/T probability.",
         "Monte Carlo": "Generates thousands of stochastic future paths using correlated parametric lognormal distributions based on user-configured nominal means, standard deviations, and inflation parameters."
     }
@@ -1524,7 +1535,7 @@ def render_results(
         legend=dict(orientation="h", yanchor="top", y=-0.22, xanchor="center", x=0.5),
         margin=dict(t=15, b=65, l=10, r=10)
     )
-    st.subheader("Withdrawal Rate", help="This chart displays net annual portfolio withdrawals (expenses + taxes minus " + PENSION_LABEL.lower() + ", floored at 0) as a percentage of beginning-of-year net worth.")
+    st.subheader("Withdrawal Rate", help="This chart displays net annual portfolio withdrawals (expenses + taxes actually paid minus " + PENSION_LABEL.lower() + ", floored at 0) as a percentage of beginning-of-year net worth.")
     st.plotly_chart(fig_wr, width='stretch', key=f"{title}_withdrawal_rate")
 
     # Tax Rates Chart (median Effective Tax Rate on withdrawals vs. median Average Income Tax Rate on taxable income)
@@ -1833,7 +1844,17 @@ def render_year_0_taxes(config: SimConfig) -> None:
             + ", no inflation. The simulated taxes of every year and method are in the charts below."
         ),
     )
-    cols = st.columns(3 if IS_AT else 4)
+    day_1_gross, day_1_tax = get_jurisdiction(config.country).day_1_pension_payout(config)
+    cols = st.columns((3 if IS_AT else 4) + (1 if day_1_tax > 0.0 else 0))
+    if day_1_tax > 0.0:
+        cols[-1].metric(
+            "Capital Withdrawal Tax (Day 1)",
+            f"{day_1_tax:,.0f} {CCY}",
+            help=f"One-off tax on the Pillar 2 / 3a payout of {day_1_gross:,.0f} {CCY} on the first day of retirement "
+                 f"({day_1_tax / day_1_gross * 100:.1f}%). It is deducted from the payout before it is invested, so it is "
+                 "not part of Annual Taxes (Year 0) or the two rates in this row. The simulated first-year taxes in the "
+                 "charts below include it.",
+        )
     cols[0].metric("Annual Taxes (Year 0)", f"{total:,.0f} {CCY}", help=taxes_help)
     cols[1].metric(
         "Effective Tax Rate (Year 0)",

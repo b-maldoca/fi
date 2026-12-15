@@ -147,6 +147,8 @@ def test_monte_carlo_defaults_are_calibrated_to_history():
     )
     from src.simulation_engine import historic_lognormal_params
     at = _run()
+    mc_help = next(s for s in at.sidebar.subheader if s.value == "Monte Carlo Parameters").help
+    assert "(+0.08)" in mc_help  # gold / US equity coupling = CHF history
     inputs = {n.label: n for n in at.number_input}
     # The PPP slider defaults to 0.00%, so the MC means are calibrated on the PPP-neutral history,
     # i.e. the same series the Historic and Bootstrapping engines run under by default.
@@ -293,6 +295,8 @@ def test_app_runs_in_austria_mode():
     assert [h.value for h in at.main.header] == ["Historic Backtesting", "Historic Bootstrapping", "Monte Carlo"]
     # The Swiss-data stand-ins are disclosed prominently.
     assert any("1922–1957" in w.value and "Swiss" in w.value for w in at.warning)
+    mc_help = next(s for s in at.sidebar.subheader if s.value == "Monte Carlo Parameters").help
+    assert "(-0.03)" in mc_help  # gold / US equity coupling = EUR history, not the CHF 0.08
 
     inputs = {n.label: n for n in at.number_input}
     assert "Pillar 2 (Freizügigkeitskonto)" not in inputs
@@ -396,11 +400,13 @@ def test_austrian_health_insurance_input_reaches_the_simulation():
 def test_switching_country_keeps_a_custom_gold_allocation():
     # Regression: Gold's help text mentions the gold ETC only in Austria; without a stable key the
     # changed help gave the widget a new identity and reset it to 3% (sum != 100%, app stopped).
+    # Same for the Bitcoin mean, whose help names the currency.
     at = AppTest.from_file("app.py", default_timeout=APP_TIMEOUT_S)
     at.run()
     next(n for n in at.number_input if n.label == "US Stocks").set_value(43.0)
     next(n for n in at.number_input if n.label == "Gold").set_value(10.0)
     next(n for n in at.number_input if n.label == "Bitcoin").set_value(7.0)
+    next(n for n in at.number_input if n.label == "Bitcoin Nominal Mean (%)").set_value(10.0)
     at.run()
     assert not at.error, [e.value for e in at.error]
     _select_austria(at)
@@ -410,6 +416,7 @@ def test_switching_country_keeps_a_custom_gold_allocation():
     inputs = {n.label: n for n in at.number_input}
     assert inputs["Gold"].value == pytest.approx(10.0)
     assert inputs["US Stocks"].value == pytest.approx(43.0)
+    assert inputs["Bitcoin Nominal Mean (%)"].value == pytest.approx(10.0)
 
 
 def test_identical_charts_in_two_columns_do_not_crash():
@@ -467,11 +474,27 @@ def test_year_0_taxes_safe_spending_and_effective_tax_rate_in_switzerland():
     assert all("DA-1" in m.proto.help for m in metrics["Effective Tax Rate (Lifetime)"])
     for label in ("Annual Taxes (Year 0)", "Effective Tax Rate (Year 0)", "Gross Withdrawal Rate (Year 0)"):
         assert len(metrics[label]) == 1
+    assert "Capital Withdrawal Tax (Day 1)" not in metrics  # no Pillar payout on Day 1 at age 40
     assert "US withholding tax" in metrics["Annual Taxes (Year 0)"][0].proto.help
     us = metrics["US Withholding (Year 0)"][0]
     assert us.value.endswith("CHF") and us.proto.delta.startswith("DA-1 credit")
     wht = next(s for s in at.selectbox if s.label == "US Dividend Withholding Tax")
     assert wht.value.startswith("US-domiciled")
+
+
+def test_day_1_capital_withdrawal_tax_is_shown_when_retiring_at_65():
+    from src.tax_engine import calculate_capital_withdrawal_tax
+
+    def setup(at):
+        next(c for c in at.checkbox if c.label == "Find Highest Safe Spending").uncheck()
+        next(n for n in at.number_input if n.label == "Retirement Age").set_value(65)
+
+    at = _run(setup)
+    assert not at.exception, [e.value for e in at.exception]
+    day_1 = next(m for m in at.metric if m.label == "Capital Withdrawal Tax (Day 1)")
+    # Default pensions: Pillar 2 450k + 5 x 20k Pillar 3a, all paid out on Day 1 at 65.
+    assert day_1.value == f"{calculate_capital_withdrawal_tax(550_000.0):,.0f} CHF"
+    assert [h.value for h in at.main.header] == ["Historic Backtesting", "Historic Bootstrapping", "Monte Carlo"]
 
 
 def test_us_withholding_options_change_year_0_taxes():
@@ -509,19 +532,37 @@ def test_austria_has_no_us_withholding_input():
     assert sum(1 for label in labels if label == "Highest Safe Spending (95%)") == 3
 
 
-def test_us_withholding_choice_survives_an_austria_round_trip():
-    # Streamlit drops the state of a widget that is not rendered (the input is hidden in Austria).
+def test_country_only_inputs_survive_a_round_trip():
+    # Streamlit drops the state of a widget that is not rendered; inputs shown in only one country
+    # are re-assigned in Session State on every run so they keep their values while hidden.
     option = "Ireland-domiciled ETF (15% lost in the fund)"
+
+    def number(label):
+        return next(n for n in at.number_input if n.label.startswith(label))
+
+    def select_country(label):
+        next(s for s in at.selectbox if s.label == "Country").set_value(label)
+        at.run()
+
     at = AppTest.from_file("app.py", default_timeout=APP_TIMEOUT_S)
     at.run()
     next(c for c in at.checkbox if c.label == "Find Highest Safe Spending").uncheck()
     next(s for s in at.selectbox if s.label == "US Dividend Withholding Tax").set_value(option)
+    number("Pillar 2").set_value(300_000)
+    number("Number of Pillar 3a").set_value(3)
+    number("Municipal Multiplier").set_value(100.0)
     at.run()
-    _select_austria(at)
+    select_country("Austria")
+    number("Health Self-Insurance").set_value(400.0)
     at.run()
-    next(s for s in at.selectbox if s.label == "Country").set_value("Switzerland (Zurich)")
-    at.run()
+    select_country("Switzerland (Zurich)")
     assert not at.exception, [e.value for e in at.exception]
+    assert not at.warning, [w.value for w in at.warning]  # no "default value and Session State" warning
     assert next(s for s in at.selectbox if s.label == "US Dividend Withholding Tax").value == option
+    assert number("Pillar 2").value == 300_000
+    assert number("Number of Pillar 3a").value == 3
+    assert number("Municipal Multiplier").value == pytest.approx(100.0)
     us = next(m for m in at.metric if m.label == "US Withholding (Year 0)")
     assert us.proto.delta == ""  # no DA-1 credit for an Ireland-domiciled ETF
+    select_country("Austria")
+    assert number("Health Self-Insurance").value == pytest.approx(400.0)

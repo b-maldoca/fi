@@ -306,8 +306,8 @@ def estimate_year_0_tax_breakdown(config: SimConfig) -> AnnualTaxes:
     """Year 0 tax estimate with its components and details (see `estimate_year_0_taxes`).
 
     `components` sum to `total` (CH: income tax after the DA-1 credit, wealth tax, AHV contributions,
-    US withholding tax; AT: income tax, KESt, health insurance); `details` holds the DA-1
-    `foreign_tax_credit` and the `taxable_income` (CH). One-element arrays.
+    US withholding tax; AT: income tax, KESt, health insurance); `details` holds the
+    `taxable_income` (both countries) and, in CH, the DA-1 `foreign_tax_credit`. One-element arrays.
     """
     jurisdiction = get_jurisdiction(config.country)
     init_wealth = _get_year_0_liquid_wealth(config)
@@ -531,7 +531,7 @@ def run_simulation(config: SimConfig, return_matrix: np.ndarray, inflation_matri
     initial_net_worth = config.initial_liquid_wealth + config.initial_pillar_2 + sum(config.initial_pillar_3a_accounts)
     # Watermark decisions (Smart Cash Buffer, Dynamic Floor & Ceiling, "Years Below") compare
     # *after-tax* net worth: pension balances are pre-tax claims that lose the capital withdrawal
-    # tax on payout. Both sides of the comparison are net, so a pension-heavy portfolio is not
+    # tax on payout (Austria: the KESt still owed on unrealized gains). Both sides of the comparison are net, so a pension-heavy portfolio is not
     # flagged as "below watermark" merely because the tax is realized at 60-65.
     initial_net_worth_after_tax = initial_net_worth - jurisdiction.latent_tax(
         config, pillar_2, pillar_3a, config.start_age, np.ones(num_runs),
@@ -664,7 +664,7 @@ def run_simulation(config: SimConfig, return_matrix: np.ndarray, inflation_matri
         # Cash is held at cost: interest, pension credits and debt never create capital gains.
         cost_basis[:, ASSET_CASH] = liquid_assets[:, ASSET_CASH]
 
-        # 4.5. Intra-Year Rebalancing Check (Months 0..10; Month 11 rebalances after annual tax/expenses)
+        # 5. Intra-Year Rebalancing Check (Months 0..10; Month 11 rebalances after annual tax/expenses)
         if month_of_year < 11:
             do_rebalance = np.zeros(num_runs, dtype=bool)
             total_liquid_val = np.sum(liquid_assets, axis=1)
@@ -704,7 +704,7 @@ def run_simulation(config: SimConfig, return_matrix: np.ndarray, inflation_matri
                     liquid_assets, cost_basis, do_rebalance, total_to_rebalance * current_target_weights
                 )
             
-        # 5. Annual Taxation, Expenses, and Year-End Rebalancing (Month 11)
+        # 6. Annual Taxation, Spending & Outflow Deduction (Month 11)
         if month_of_year == 11:
             # Spending Model Adjustment
             total_p3a_current = sum(pillar_3a) if pillar_3a else np.zeros(num_runs)
@@ -882,7 +882,7 @@ def run_simulation(config: SimConfig, return_matrix: np.ndarray, inflation_matri
                 annual_taxes = final_taxes
                 total_taxes = final_taxes.total
 
-            # 6. Year-End Rebalancing (sets the allocation held going into the next year)
+            # 7. Year-End Rebalancing (sets the allocation held going into the next year)
             do_rebalance_eoy = np.zeros(num_runs, dtype=bool)
             post_sale_liquid = np.sum(liquid_assets, axis=1)
             if config.rebalance_strategy in YEAR_END_REBALANCE_STRATEGIES:

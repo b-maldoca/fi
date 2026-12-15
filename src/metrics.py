@@ -83,13 +83,15 @@ def classify_outcome(
 def beginning_of_year_withdrawal_rate(history: dict) -> np.ndarray:
     """Net annual portfolio withdrawal (`max(0, expenses + taxes - AHV)`) as % of beginning-of-year net worth.
 
-    Uses `initial_net_worth` for Year 0 (falling back to `net_worth[0] + net_outflows[0]`
+    Expenses and taxes are the amounts actually paid (`funded_outflows`), so a depleted portfolio
+    shows what it paid, not its unpaid target. Uses `initial_net_worth` for Year 0 (falling back to `net_worth[0] + net_outflows[0]`
     if omitted) and `net_worth[t - 1]` for `t >= 1`. Denominators are floored at 1.0 so
     depleted portfolios do not divide by zero.
     """
     nw = np.asarray(history['net_worth'], dtype=float)
     ahv = np.asarray(history.get('income_ahv', 0.0), dtype=float)
-    net_outflows = np.maximum(0.0, np.asarray(history['expenses_paid'], dtype=float) + np.asarray(history['taxes_paid'], dtype=float) - ahv)
+    funded_expenses, funded_taxes = funded_outflows(history)
+    net_outflows = np.maximum(0.0, funded_expenses + funded_taxes - ahv)
 
     if 'initial_net_worth' in history:
         y0_nw = np.full((1, nw.shape[1]), float(history['initial_net_worth']), dtype=float)
@@ -235,7 +237,8 @@ def compute_survival_curves(
 
     - `solvent_pct`: % of runs that have never depleted total net worth (`min_{s <= t} NW_s > 0`).
     - `liquid_solvent_pct`: % of runs that have never depleted liquid assets (`min_{s <= t} Liquid_s > 0`).
-    - `above_target_pct`: % of runs with `NW_{t, i} > (success_pct / 100) * NW_0 * PriceLevel_{t, i}` at year `t`.
+    - `above_target_pct`: % of runs with `NW_{t, i} > (success_pct / 100) * NW_0 * PriceLevel_{t, i}` at year `t`,
+      among runs that have never depleted up to `t`.
     """
     net_worth = np.asarray(history['net_worth'], dtype=float)
     liquid_assets = np.asarray(history.get('liquid_assets', net_worth), dtype=float)

@@ -106,6 +106,17 @@ def test_beginning_of_year_withdrawal_rate():
     }
     assert np.allclose(beginning_of_year_withdrawal_rate(minimal), [[10.0, 5_000.0]])
 
+    # Only paid amounts count: a depleted run that could fund 30 of its 100 target shows 30 / 200,
+    # not 100 / 200; a fully unfunded year shows 0%, not the unpaid target over the 1.0 floor.
+    depleted = {
+        'initial_net_worth': 200.0,
+        'net_worth': np.array([[-70.0], [-170.0]]),
+        'expenses_paid': np.array([[80.0], [80.0]]),
+        'taxes_paid': np.array([[20.0], [20.0]]),
+        'unfunded_deficit': np.array([[70.0], [100.0]]),
+    }
+    assert np.allclose(beginning_of_year_withdrawal_rate(depleted), [[15.0], [0.0]])
+
 
 def test_first_depletion_year_and_format_label():
     # 3 years (ages 40, 41, 42 for start_age=40), 4 runs:

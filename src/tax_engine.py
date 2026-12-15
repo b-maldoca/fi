@@ -35,8 +35,8 @@ FEDERAL_INCOME_BRACKETS = [
 ]
 
 # Art. 128 BV / Art. 36 DBG: the federal income tax never exceeds 11.5% of
-# taxable income. Above the top threshold the tariff switches from marginal 13.2%
-# to a flat 11.5% of the *whole* income, i.e. tax = min(tariff(x), 0.115 * x).
+# taxable income. Once the tariff's average rate reaches 11.5% (at about CHF 794,000
+# in 2026) the tax is a flat 11.5% of the *whole* income, i.e. tax = min(tariff(x), 0.115 * x).
 FEDERAL_MAX_AVERAGE_RATE = 0.115
 
 # Art. 38 DBG: lump-sum pension withdrawals are taxed at 1/5 of the Art. 36 tariff.

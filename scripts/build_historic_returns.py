@@ -24,7 +24,7 @@ Key differences from the previous version of this pipeline:
 
 2. GENUINE EX-US DATA before 1970. data/ex_us_stocks.csv is byte-identical to
    data/us_stocks.csv until Dec 1969, so it carries no ex-US information at all.
-   For 1900-1969 we substitute a GDP-weighted 17-country index built from the
+   For 1900-1969 we substitute a GDP-weighted index (12-15 countries per year in 1922-1969) built from the
    Jorda-Schularick-Taylor Macrohistory Database (data/jst_exus_usd.csv).
 
 3. CORRECTED USD/CHF. data/usd_chf.csv is now rebuilt from FRED DEXSZUS
@@ -54,7 +54,7 @@ SRC_FILE = _args.output or os.path.join(BASE, 'src', 'historic_returns.py' if CC
 # Swiss CPI (our inflation deflator) starts in 1921, so the first full calendar
 # year of returns is 1922. JST ex-US starts in 1900, US equities in 1871.
 START_YEAR = 1922
-GOLD_REAL_FROM = 1968      # LBMA London fix; before this gold was a statutory fixed price
+GOLD_REAL_FROM = 1968      # LBMA London fix; before this the legacy price series, smoothed per year
 EXUS_REAL_FROM = 1970      # MSCI EAFE inception; before this we use JST
 # EUR build only: last year whose inflation, cash and EUR/USD are Swiss-data stand-ins, and
 # last year whose EUR Cash return is the PPP-translated Swiss savings rate.
@@ -202,11 +202,12 @@ for y in years:
         monthly_gold.loc[sel] = gold_real.reindex(sel).values
         gold_smoothed[y] = False
     else:
-        # Statutory fixed USD price: the only CHF variation came from currency
-        # devaluations (1933-34 US, 1936 CH). Spread the annual move evenly
-        # rather than concentrating it in whichever month the FX series steps.
+        # Legacy price series ($20.67 to 1932, about $35 from 1934, year-end quotes of
+        # $34.50-$43 in 1940-1967). Spread each year's CHF move evenly rather than
+        # concentrating it in whichever month the price or FX series steps.
         g0, g1 = gold_usd.get(pd.Period(f'{y-1}-12', 'M')), gold_usd.get(pd.Period(f'{y}-12', 'M'))
-        ann = ((g1 / g0) * (fx_dec[y] / fx_dec[y - 1]) - 1.0) if g0 and g1 else 0.0
+        assert g0 and g1, f'gap in gold USD series at Dec {y - 1} / Dec {y}'
+        ann = (g1 / g0) * (fx_dec[y] / fx_dec[y - 1]) - 1.0
         monthly_gold.loc[sel] = smooth(ann)
         gold_smoothed[y] = True
 assert monthly_gold.notna().all(), 'gap in gold monthly series'
@@ -302,7 +303,7 @@ def fmt_bool(d):
 header = f'''# ============================================================================
 # GENERATED FILE - do not edit by hand.
 # Regenerate with: python scripts/build_historic_returns.py
-# (run scripts/fetch_source_data.py first to refresh the raw sources)
+# (run scripts/fetch_source_data.py first to refresh the raw sources; delete .cache/ to re-download)
 # ============================================================================
 #
 # Provenance & Data Sources (built {pd.Timestamp.today():%Y-%m-%d}):
@@ -313,7 +314,7 @@ header = f'''# =================================================================
 #    VERIFIED against published month-end S&P 500 total returns (Oct 1929
 #    -19.71%, Oct 1987 -21.53%, Oct 2008 -16.80%, Mar 2020 -12.35%) and against
 #    published calendar-year total returns (1974, 1995, 2000, 2008, 2011, 2013,
-#    2017-19, 2021-22) to +/-0.00pp.
+#    2017-19, 2021-22) to +/-0.01pp.
 #    NOTE: previously mislabelled as the "Robert Shiller" dataset. Shiller's
 #    series is a monthly AVERAGE of daily closes; this file is true month-end.
 #    -> REAL MONTHLY returns are used.
@@ -321,8 +322,8 @@ header = f'''# =================================================================
 # 2. Non-US Equities -- SPLICED, because data/ex_us_stocks.csv is byte-identical
 #    to data/us_stocks.csv for all 1188 months Jan 1871 - Dec 1969 and therefore
 #    contains no ex-US information before MSCI EAFE's Dec 1969 inception.
-#      {START_YEAR}-{EXUS_REAL_FROM-1}: GDP-weighted 17-country index from the Jorda-Schularick-
-#                 Taylor Macrohistory Database R6 (data/jst_exus_usd.csv).
+#      {START_YEAR}-{EXUS_REAL_FROM-1}: GDP-weighted index of 12-15 countries per year from the Jorda-
+#                 Schularick-Taylor Macrohistory Database R6 (data/jst_exus_usd.csv).
 #                 ANNUAL only, so expanded to 12 equal geometric months.
 #                 See MONTHLY_EXUS_IS_SMOOTHED.
 #      {EXUS_REAL_FROM}-{last_year}: data/ex_us_stocks.csv, REAL MONTHLY.
@@ -347,9 +348,9 @@ header = f'''# =================================================================
 #
 # 5. Gold -- data/gold_usd.csv x data/usd_chf.csv.
 #      {GOLD_REAL_FROM}+    : LBMA London PM fix, REAL MONTHLY.
-#      pre-{GOLD_REAL_FROM} : statutory fixed USD price ($20.67, then $35). The only
-#                CHF variation came from the 1933-34 US and 1936 CH
-#                devaluations, spread evenly across each year.
+#      pre-{GOLD_REAL_FROM} : legacy price series ($20.67 to 1932, about $35 from 1934,
+#                year-end quotes of $34.50-$43 in 1940-1967). Each year's CHF
+#                move is spread evenly across its 12 months.
 #    This REPLACES a synthetic uncorrelated lognormal RNG (6% / 15%) that was
 #    previously used even in "historic backtesting" mode.
 #
@@ -451,7 +452,8 @@ HISTORIC_YEAR_CASH_IS_SWISS_PROXY = np.array([
 #    (Austrian schilling converted at the fixed 13.7603 ATS/EUR before 1999; identical to the
 #    ECB reference rate month-ends from 1999). Before that: PPP-implied, see above.
 #
-# 4. Inflation -- data/at_inflation.csv (BIS long CPI M.AT.628, Statistik Austria) from
+# 4. Inflation -- data/at_inflation.csv (Statistik Austria VPI 1958 from Dec 1959, BIS long CPI
+#    M.AT.628 chained on before that) from
 #    {SWISS_PROXY_LAST_YEAR + 1}; Swiss CPI chained on at Dec {SWISS_PROXY_LAST_YEAR} before that. Only December values are used.
 #
 # 6. EUR Cash -- see above; {CASH_SWISS_PROXY_LAST_YEAR + 1}+ from data/at_cash_rate.csv (`retail_rate`): ECB MIR

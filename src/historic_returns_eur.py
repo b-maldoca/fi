@@ -4,7 +4,7 @@
 # (run scripts/fetch_source_data.py and scripts/fetch_source_data_at.py first)
 # ============================================================================
 #
-# EUR return series for the AUSTRIA jurisdiction (built 2026-11-10).
+# EUR return series for the AUSTRIA jurisdiction (built 2026-12-15).
 # Same public API as src/historic_returns.py (CHF), with EUR names.
 #
 # !!! SWISS DATA STANDS IN FOR AUSTRIA BEFORE 1958 (and for cash before 2000) !!!
@@ -25,7 +25,8 @@
 #    (Austrian schilling converted at the fixed 13.7603 ATS/EUR before 1999; identical to the
 #    ECB reference rate month-ends from 1999). Before that: PPP-implied, see above.
 #
-# 4. Inflation -- data/at_inflation.csv (BIS long CPI M.AT.628, Statistik Austria) from
+# 4. Inflation -- data/at_inflation.csv (Statistik Austria VPI 1958 from Dec 1959, BIS long CPI
+#    M.AT.628 chained on before that) from
 #    1958; Swiss CPI chained on at Dec 1957 before that. Only December values are used.
 #
 # 6. EUR Cash -- see above; 2000+ from data/at_cash_rate.csv (`retail_rate`): ECB MIR

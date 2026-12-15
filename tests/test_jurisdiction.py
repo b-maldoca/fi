@@ -153,6 +153,23 @@ def test_switzerland_liquidate_pensions_schedule_and_tax():
     assert np.all(pillar_2 == 0.0) and np.all(pillar_3a[1] == 0.0)
 
 
+def test_day_1_pension_payout_and_year_0_liquid_wealth():
+    ch = Switzerland()
+    assert ch.day_1_pension_payout(_config(start_age=59)) == (0.0, 0.0)
+    # 60-64: the first eligible 3a account; from 65: Pillar 2 and every 3a account as one event.
+    for age, gross in ((60, 40_000.0), (65, 380_000.0)):
+        cfg = _config(start_age=age)
+        tax = float(calculate_capital_withdrawal_tax(gross))
+        assert ch.day_1_pension_payout(cfg) == pytest.approx((gross, tax))
+        assert ch.year_0_liquid_wealth(cfg) == pytest.approx(1_500_000.0 + gross - tax)
+        # The simulated first year pays exactly this tax at source, on top of the annual taxes.
+        history = run_simulation(_config(start_age=age, num_runs=1, duration_years=1), np.zeros((1, 12, 5)), np.zeros((1, 1)))
+        annual = sum(float(v[0, 0]) for v in history["tax_components"].values())
+        assert history["taxes_paid"][0, 0] - annual == pytest.approx(tax)
+    austria = get_jurisdiction("AT")
+    assert austria.day_1_pension_payout(_config(country="AT", initial_pillar_2=0.0, initial_pillar_3a_accounts=[])) == (0.0, 0.0)
+
+
 def test_switzerland_year_0_estimate_matches_public_estimate():
     cfg = _config(rebalance_strategy="Yearly", start_age=45)
     weights = np.array([cfg.alloc_us_stocks, cfg.alloc_non_us_stocks, cfg.alloc_chf_cash, cfg.alloc_gold, cfg.alloc_bitcoin])

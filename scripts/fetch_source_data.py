@@ -4,7 +4,7 @@ Network step. Run this before `build_historic_returns.py`.
 
 Produces, in data/:
   usd_chf.csv       month-end USD/CHF        1914-present  (SNB pre-1971, FRED DEXSZUS after)
-  gold_usd.csv      month-end gold USD/oz    1871-present  (fixed peg pre-1968, LBMA PM fix after)
+  gold_usd.csv      month-end gold USD/oz    1871-present  (legacy series pre-1968, LBMA PM fix after)
   jst_exus_usd.csv  annual ex-US equity TR   1900-1969     (GDP-weighted, from JST R6)
   ch_cash_rate.csv  annual CHF cash rates    1900-present  (retail: JST CHE bill_rate pre-1933, SNB savings
                                                             deposit rate 1933+; wholesale: JST + SNB SARON)
@@ -17,6 +17,7 @@ Sources (all free, verified 2026-09-23; SNB savings + FRED CPI verified 2026-09-
   SNB   zikrepro https://data.snb.ch/api/cube/zikrepro/data/csv/en  (D1=S1: private-client savings deposits)
   LBMA           https://prices.lbma.org.uk/json/gold_pm.json
   JST R6         https://www.macrohistory.net/app/download/9834512469/JSTdatasetR6.xlsx
+                 (the file is a Stata .dta despite the name; it is read with pd.read_stata)
 """
 import io
 import json
@@ -99,7 +100,8 @@ g['date'] = pd.to_datetime(g.date)
 gold_modern = month_end(g, 'date', 'usd')
 print(f'   LBMA PM fix: {gold_modern.index.min()} -> {gold_modern.index.max()} ({len(gold_modern)})')
 
-# Pre-1968 the price was fixed by statute ($20.67 then $35). Carry the legacy
+# Pre-1968 the official price was $20.67, then $35 (the legacy series also has
+# year-end quotes of $34.50-$43 in 1940-1967). Carry the legacy
 # series forward so the CHF result still reflects the 1933-36 devaluations,
 # which a Swiss gold holder genuinely experienced.
 # Prefer the original upstream file; fall back to our own previous output so

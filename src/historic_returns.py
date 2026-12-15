@@ -1,10 +1,10 @@
 # ============================================================================
 # GENERATED FILE - do not edit by hand.
 # Regenerate with: python scripts/build_historic_returns.py
-# (run scripts/fetch_source_data.py first to refresh the raw sources)
+# (run scripts/fetch_source_data.py first to refresh the raw sources; delete .cache/ to re-download)
 # ============================================================================
 #
-# Provenance & Data Sources (built 2026-11-09):
+# Provenance & Data Sources (built 2026-12-15):
 #
 # 1. US Stocks -- data/us_stocks.csv, monthly, 1871-2025.
 #    Month-END S&P 500 TOTAL RETURN index (dividends reinvested), via
@@ -12,7 +12,7 @@
 #    VERIFIED against published month-end S&P 500 total returns (Oct 1929
 #    -19.71%, Oct 1987 -21.53%, Oct 2008 -16.80%, Mar 2020 -12.35%) and against
 #    published calendar-year total returns (1974, 1995, 2000, 2008, 2011, 2013,
-#    2017-19, 2021-22) to +/-0.00pp.
+#    2017-19, 2021-22) to +/-0.01pp.
 #    NOTE: previously mislabelled as the "Robert Shiller" dataset. Shiller's
 #    series is a monthly AVERAGE of daily closes; this file is true month-end.
 #    -> REAL MONTHLY returns are used.
@@ -20,8 +20,8 @@
 # 2. Non-US Equities -- SPLICED, because data/ex_us_stocks.csv is byte-identical
 #    to data/us_stocks.csv for all 1188 months Jan 1871 - Dec 1969 and therefore
 #    contains no ex-US information before MSCI EAFE's Dec 1969 inception.
-#      1922-1969: GDP-weighted 17-country index from the Jorda-Schularick-
-#                 Taylor Macrohistory Database R6 (data/jst_exus_usd.csv).
+#      1922-1969: GDP-weighted index of 12-15 countries per year from the Jorda-
+#                 Schularick-Taylor Macrohistory Database R6 (data/jst_exus_usd.csv).
 #                 ANNUAL only, so expanded to 12 equal geometric months.
 #                 See MONTHLY_EXUS_IS_SMOOTHED.
 #      1970-2025: data/ex_us_stocks.csv, REAL MONTHLY.
@@ -46,9 +46,9 @@
 #
 # 5. Gold -- data/gold_usd.csv x data/usd_chf.csv.
 #      1968+    : LBMA London PM fix, REAL MONTHLY.
-#      pre-1968 : statutory fixed USD price ($20.67, then $35). The only
-#                CHF variation came from the 1933-34 US and 1936 CH
-#                devaluations, spread evenly across each year.
+#      pre-1968 : legacy price series ($20.67 to 1932, about $35 from 1934,
+#                year-end quotes of $34.50-$43 in 1940-1967). Each year's CHF
+#                move is spread evenly across its 12 months.
 #    This REPLACES a synthetic uncorrelated lognormal RNG (6% / 15%) that was
 #    previously used even in "historic backtesting" mode.
 #

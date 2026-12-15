@@ -114,7 +114,8 @@ def find_highest_safe_spending(
     def meets(k: int) -> bool:
         return rate_at(k) >= target_success_pct
 
-    # Spending the whole starting net worth in a single year can never be safe; it bounds the search.
+    # Spending the whole starting net worth in a single year is the upper search bound
+    # (if the target still holds there, the result is flagged `capped`).
     k_cap = max(1, math.ceil(initial_net_worth(config) / tolerance))
     k_start = min(k_cap, max(1, round(config.annual_base_expenses / tolerance)))
     # Bracket the answer: meets(lo) (or lo == 0, checked last) and not meets(hi).

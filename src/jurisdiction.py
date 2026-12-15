@@ -155,6 +155,10 @@ class Jurisdiction(Protocol):
         """Initial liquid wealth incl. pension lump sums paid out on Day 1, net of tax."""
         ...
 
+    def day_1_pension_payout(self, config: SimConfig) -> tuple[float, float]:
+        """Pension lump sum paid out on Day 1 and the tax deducted from it: `(gross, tax)`."""
+        ...
+
     def next_bracket_factors(
         self, bracket_factors: np.ndarray, indexed_cpi_level: np.ndarray, inflation: np.ndarray, indexation: float
     ) -> np.ndarray:
@@ -266,7 +270,10 @@ class Switzerland:
         (all Pillar 2 + Pillar 3a at age >= 65, or the first eligible Pillar 3a account at ages 60-64)
         net of immediate Capital Withdrawal Tax.
         """
-        init_wealth = config.initial_liquid_wealth
+        gross, tax = self.day_1_pension_payout(config)
+        return config.initial_liquid_wealth + max(0.0, gross - tax)
+
+    def day_1_pension_payout(self, config: SimConfig) -> tuple[float, float]:
         total_pension_liq = 0.0
 
         if config.start_age >= STATE_PENSION_AGE:
@@ -279,13 +286,12 @@ class Switzerland:
                     total_pension_liq = acc
                     break
 
-        if total_pension_liq > 0.0:
-            cap_tax = float(
-                calculate_capital_withdrawal_tax(total_pension_liq, config.cantonal_multiplier, config.municipal_multiplier)
-            )
-            init_wealth += max(0.0, total_pension_liq - cap_tax)
-
-        return init_wealth
+        if total_pension_liq <= 0.0:
+            return 0.0, 0.0
+        cap_tax = float(
+            calculate_capital_withdrawal_tax(total_pension_liq, config.cantonal_multiplier, config.municipal_multiplier)
+        )
+        return float(total_pension_liq), cap_tax
 
     def estimate_year_0_taxes_for_weights(self, config: SimConfig, init_wealth: float, weights: np.ndarray) -> float:
         return float(year_0_tax_assessment(self, config, init_wealth, weights).total[0])
@@ -484,6 +490,9 @@ class Austria:
 
     def year_0_liquid_wealth(self, config: SimConfig) -> float:
         return config.initial_liquid_wealth
+
+    def day_1_pension_payout(self, config: SimConfig) -> tuple[float, float]:
+        return 0.0, 0.0
 
     def estimate_year_0_taxes_for_weights(self, config: SimConfig, init_wealth: float, weights: np.ndarray) -> float:
         """KESt on Year-0 dividends and interest, pension taxes and health insurance.
