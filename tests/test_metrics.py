@@ -72,6 +72,23 @@ def test_classify_outcome_uses_median_of_real_values():
     assert classify_outcome(np.array([20.0, -50.0]), 10.0, np.array([[0.0], [9.0]]), success_pct=50.0) == "DEAD"
 
 
+def test_classify_outcome_counts_depleted_then_refilled_as_broke():
+    initial = 100.0
+    # All 3 runs deplete in Year 1 then are refilled by state pension to 5x initial wealth.
+    nw_hist = np.array([
+        [0.0, -10.0, -5.0],
+        [500.0, 500.0, 500.0],
+    ])
+    inf = np.zeros((3, 2))
+    assert classify_outcome(nw_hist[-1, :], initial, inf, success_pct=50.0, net_worth_history=nw_hist) == "BROKE"
+    # Only 1 of 3 runs depleted and refilled to 5x; the other 2 survived at 1.5x -> median is 1.5x (DEAD).
+    mixed = np.array([
+        [-10.0, 120.0, 130.0],
+        [500.0, 150.0, 150.0],
+    ])
+    assert classify_outcome(mixed[-1, :], initial, inf, success_pct=50.0, net_worth_history=mixed) == "DEAD"
+
+
 def test_beginning_of_year_withdrawal_rate():
     history = {
         'initial_net_worth': 1_000.0,

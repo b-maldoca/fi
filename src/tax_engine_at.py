@@ -24,9 +24,10 @@ calculator's monthly cent rounding (tests/test_tax_engine_at.py::test_pension_ma
 
 Deliberate simplifications (each small, and all keep the tax positively homogeneous of degree 1 in
 the money amounts, which `jurisdiction.indexed_tax`-style bracket indexation relies on): the
-SV-Rueckerstattung (negative tax) is not modelled; every euro amount (incl. the EUR 1M bracket edge,
-the § 67 bands and the Hoechstbeitragsgrundlage, which by law follow different or no indexation) is
-indexed with the same bracket factor.
+SV-Rueckerstattung (negative tax) and the optional § 77 Abs. 4 Einschleifregelung just above the
+EUR 2,615 Freigrenze (matching the BMF Brutto-Netto-Rechner) are not modelled; every euro amount
+(incl. the EUR 1M bracket edge, the § 67 bands and the Hoechstbeitragsgrundlage, which by law
+follow different or no indexation) is indexed with the same bracket factor.
 
 All functions are vectorized and follow the `tax_engine` contract: scalar in -> float out, array in
 -> array out, negative amounts clamp to zero.
@@ -113,7 +114,13 @@ def special_payments_tax_at(taxable_special_payments, jahressechstel=None):
     x = np.maximum(0.0, np.asarray(taxable_special_payments, dtype=float))
     banded = _calculate_bracket_tax(np.minimum(x, SPECIAL_PAYMENT_TARIFF_FROM), SPECIAL_PAYMENT_BRACKETS)
     if jahressechstel is not None:
-        banded = np.where(np.asarray(jahressechstel, dtype=float) <= SPECIAL_PAYMENT_FREIGRENZE, 0.0, banded)
+        # Guard against 1-ULP IEEE-754 overflow in `(2615.0 * f) / f` under bracket indexation
+        # (shift is ~2.6e-9 EUR, far below 1 cent).
+        banded = np.where(
+            np.asarray(jahressechstel, dtype=float) <= SPECIAL_PAYMENT_FREIGRENZE * (1.0 + 1e-12),
+            0.0,
+            banded,
+        )
     return _as_output(banded, scalar)
 
 

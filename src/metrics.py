@@ -58,10 +58,12 @@ def classify_outcome(
     initial_net_worth: float,
     inflation_matrix: np.ndarray,
     success_pct: float = 0.0,
+    net_worth_history: np.ndarray | None = None,
 ) -> str:
     """TL;DR label for the median run: 'BROKE', 'SHORTFALL', 'DEAD', or 'RICH'.
 
-    - BROKE: median real ending net worth <= 0.
+    - BROKE: median real ending net worth <= 0 (when `net_worth_history` is passed, any path that
+      ever depleted to <= 0 is capped at 0 even if post-65 pension inflows later refilled cash).
     - SHORTFALL: median real ending net worth is > 0 but <= (success_pct / 100) * initial_net_worth
       (does not hit the target ending wealth criterion).
     - RICH: median real ending net worth > target and >= RICH_MULTIPLE * initial_net_worth.
@@ -69,7 +71,11 @@ def classify_outcome(
     Uses per-run real values rather than mixing a nominal median with a median
     price level, which are generally not from the same run.
     """
-    med_real = float(np.median(real_final_net_worth(final_net_worth, inflation_matrix)))
+    real_final = real_final_net_worth(final_net_worth, inflation_matrix)
+    if net_worth_history is not None:
+        ever_depleted = np.any(np.asarray(net_worth_history, dtype=float) <= 0.0, axis=0)
+        real_final = np.where(ever_depleted, np.minimum(0.0, real_final), real_final)
+    med_real = float(np.median(real_final))
     if med_real <= 0:
         return "BROKE"
     target_real = (success_pct / 100.0) * initial_net_worth
@@ -237,8 +243,8 @@ def compute_survival_curves(
 
     - `solvent_pct`: % of runs that have never depleted total net worth (`min_{s <= t} NW_s > 0`).
     - `liquid_solvent_pct`: % of runs that have never depleted liquid assets (`min_{s <= t} Liquid_s > 0`).
-    - `above_target_pct`: % of runs with `NW_{t, i} > (success_pct / 100) * NW_0 * PriceLevel_{t, i}` at year `t`,
-      among runs that have never depleted up to `t`.
+    - `above_target_pct`: % of all runs that have never depleted up to `t` and whose net worth
+      exceeds `(success_pct / 100) * NW_0 * PriceLevel_{t, i}` at year `t`.
     """
     net_worth = np.asarray(history['net_worth'], dtype=float)
     liquid_assets = np.asarray(history.get('liquid_assets', net_worth), dtype=float)

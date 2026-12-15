@@ -210,6 +210,9 @@ class SimConfig:
         if self.annual_base_expenses < 0.0 or self.monthly_ahv_pension < 0.0 or self.dividend_yield < 0.0:
             raise ValueError("Annual base expenses, AHV pension, and dividend yield cannot be negative.")
 
+        if self.dividend_yield >= 1.0:
+            raise ValueError(f"dividend_yield ({self.dividend_yield}) must be strictly less than 1.0.")
+
         if self.cantonal_multiplier < 0.0 or self.municipal_multiplier < 0.0:
             raise ValueError("Tax multipliers cannot be negative.")
 
@@ -502,6 +505,14 @@ def run_simulation(config: SimConfig, return_matrix: np.ndarray, inflation_matri
             raise ValueError(
                 f"inflation_matrix shape {inflation_matrix.shape} must match {expected_inf_shape}."
             )
+    else:
+        inflation_matrix = generate_monte_carlo_inflation(
+            num_runs=num_runs,
+            duration_years=config.duration_years,
+            inflation_mean=config.inflation_mean,
+            inflation_std=config.inflation_std,
+            seed=config.seed,
+        )
     
     jurisdiction = get_jurisdiction(config.country)
     pension_payments_per_year = jurisdiction.defaults.pension_payments_per_year
@@ -561,7 +572,6 @@ def run_simulation(config: SimConfig, return_matrix: np.ndarray, inflation_matri
     inflation_factors = np.ones(num_runs)
     bracket_factors = np.ones(num_runs)
     indexed_cpi_level = np.ones(num_runs)
-    rng_inf = np.random.default_rng(config.seed + 10_000)
     init_vanguard_exp = (
         config.annual_base_expenses
         if config.annual_base_expenses > 0.0
@@ -612,10 +622,7 @@ def run_simulation(config: SimConfig, return_matrix: np.ndarray, inflation_matri
 
         # 2. Annual Inflation & Bracket Indexation Update (Month 0, accruing over the year)
         if month_of_year == 0:
-            if inflation_matrix is not None:
-                inflation = inflation_matrix[:, year]
-            else:
-                inflation = rng_inf.normal(config.inflation_mean, config.inflation_std, num_runs)
+            inflation = inflation_matrix[:, year]
             inflation_factors *= np.maximum(0.01, 1.0 + inflation)
             # Brackets are never lowered in deflation (Art. 39 Abs. 2 DBG / § 48 StG ZH: high-water
             # mark of the CPI level; § 33a EStG: negative years skipped). `indexed_cpi_level` is the

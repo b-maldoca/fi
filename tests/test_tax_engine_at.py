@@ -163,3 +163,15 @@ def test_mixed_scalar_and_array_inputs_broadcast_cleanly():
     sp = special_payments_tax_at(2_538.0, np.array([2_600.0, 2_700.0]))
     assert isinstance(sp, np.ndarray) and sp.shape == (2,)
     np.testing.assert_allclose(sp, [0.0, 0.06 * (2_538.0 - 620.0)])
+
+
+def test_special_payments_freigrenze_ulp_guard_under_indexation():
+    # Exact boundary pension (1,307.50/mo -> Jahressechstel == EUR 2,615) must stay tax-free
+    # under `f * T(x / f)` even when `(2_615.0 * f) / f` rounds up by 1 ULP.
+    rng = np.random.default_rng(0)
+    factors = rng.uniform(0.5, 5.0, size=10_000)
+    gross = 14 * 1_307.50 * factors
+    taxes = calculate_annual_taxes_at(gross / factors, 0.0, 0.0, 0.0)
+    assert np.all(taxes["income_tax"] == 0.0)
+    # One cent above the Freigrenze is still taxed.
+    assert special_payments_tax_at(2_458.10, 2_615.01) > 0.0

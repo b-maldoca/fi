@@ -293,15 +293,21 @@ CCY_NAME = "euros" if IS_AT else "Swiss Francs"
 # Widgets whose label contains the currency need a stable `key`: without one, the label change on a
 # country switch gives them a new identity and silently resets them (e.g. the cash allocation, which
 # then breaks the 100% allocation check while the other allocation inputs keep their values).
-if st.session_state.get("_last_country") != COUNTRY:
+_country_changed = st.session_state.get("_last_country") != COUNTRY
+if _country_changed:
     st.session_state["_last_country"] = COUNTRY
-    st.session_state["ret_cash_pct"] = round(CDEF.cash_rate * 100.0, 1)
-    st.session_state["bracket_indexation_pct"] = round(CDEF.bracket_indexation * 100.0, 1)
-    # Swiss liquid wealth excludes Pillar 2 / 3a, so the two countries have different defaults.
-    st.session_state["initial_liquid_wealth_input"] = 3_250_000 if COUNTRY == "AT" else 2_450_000
     st.session_state["_last_ppp_for_mc"] = None
     for _flag in ("_user_edited_mc_ret_us", "_user_edited_mc_ret_exus", "_user_edited_mc_ret_gold"):
         st.session_state[_flag] = False
+# Seed country-dependent widgets whenever the country changes or a key is missing.
+for _key, _default in (
+    ("ret_cash_pct", round(CDEF.cash_rate * 100.0, 1)),
+    ("bracket_indexation_pct", round(CDEF.bracket_indexation * 100.0, 1)),
+    # Swiss liquid wealth excludes Pillar 2 / 3a, so the two countries have different defaults.
+    ("initial_liquid_wealth_input", 3_250_000 if COUNTRY == "AT" else 2_450_000),
+):
+    if _country_changed or _key not in st.session_state:
+        st.session_state[_key] = _default
 # Seed the country-only inputs and keep their values alive while they are hidden.
 for _key, _default in COUNTRY_ONLY_INPUT_DEFAULTS.items():
     st.session_state[_key] = st.session_state.get(_key, _default)
@@ -401,9 +407,9 @@ alloc_gold = st.sidebar.number_input("Gold", key="alloc_gold_pct", min_value=0.0
 alloc_btc = st.sidebar.number_input("Bitcoin", key="alloc_btc_pct", min_value=0.0, max_value=100.0, step=0.1, format="%.1f", help="Percentage of your portfolio held in Bitcoin.")
 
 total_alloc = alloc_us + alloc_non_us + alloc_cash + alloc_gold + alloc_btc
-if not np.isclose(total_alloc, 100.0, atol=0.01):
+alloc_valid = bool(np.isclose(total_alloc, 100.0, atol=0.01))
+if not alloc_valid:
     st.sidebar.error(f"Asset allocation must sum to exactly 100%. Currently at {total_alloc:.2f}%. Please adjust.")
-    st.stop()
 
 # 4. Rebalancing
 st.sidebar.subheader("Rebalancing Strategy")
@@ -511,8 +517,11 @@ _vanguard_sync_sig = (
     _live_us_withholding(),
 )
 
-if '_synced_twr_pct' not in st.session_state or st.session_state.get('_last_vanguard_sync_sig') != _vanguard_sync_sig:
-    st.session_state['_last_vanguard_sync_sig'] = _vanguard_sync_sig
+if not alloc_valid:
+    st.session_state['_last_vanguard_sync_sig'] = None
+if '_synced_twr_pct' not in st.session_state or (alloc_valid and st.session_state.get('_last_vanguard_sync_sig') != _vanguard_sync_sig):
+    if alloc_valid:
+        st.session_state['_last_vanguard_sync_sig'] = _vanguard_sync_sig
     if total_start_nw > 0:
         est_tax = get_year0_taxes(float(st.session_state['annual_expenses']))
         st.session_state['_synced_twr_pct'] = round(((st.session_state['annual_expenses'] + est_tax) / total_start_nw) * 100.0, 2)
@@ -524,9 +533,17 @@ elif spending_strategy == "Vanguard Dynamic" and 'vanguard_target_rate_pct' not 
     st.session_state['vanguard_target_rate_pct'] = st.session_state['_synced_twr_pct']
 
 
+def _live_alloc_valid() -> bool:
+    total = sum(
+        float(st.session_state.get(k, 0.0))
+        for k in ("alloc_us_pct", "alloc_non_us_pct", "alloc_cash_pct", "alloc_gold_pct", "alloc_btc_pct")
+    )
+    return bool(np.isclose(total, 100.0, atol=0.01))
+
+
 def on_expenses_change():
     nw = total_start_nw
-    if nw > 0:
+    if nw > 0 and _live_alloc_valid():
         exp = float(st.session_state['annual_expenses'])
         est_tax = get_year0_taxes(exp)
         total_outflow = exp + est_tax
@@ -538,7 +555,7 @@ def on_expenses_change():
 
 def on_twr_change():
     nw = total_start_nw
-    if nw > 0:
+    if nw > 0 and _live_alloc_valid():
         rate = float(st.session_state['vanguard_target_rate_pct'])
         target_total_outflow = (rate / 100.0) * nw
         # Fixed point iteration to solve: living_exp + taxes(living_exp) = target_total_outflow
@@ -572,8 +589,14 @@ vanguard_floor_pct = 0.050
 vanguard_ceiling_pct = 0.050
 
 if spending_strategy == "Dynamic (Floor & Ceiling)":
-    dynamic_expense_floor_pct = st.sidebar.number_input("Reduced Expense Floor (%)", value=85.0, min_value=0.0, step=1.0, format="%.1f", help="The percentage of your base expenses you will spend when your after-tax net worth is below the starting watermark.")
-    dynamic_expense_ceiling_pct = st.sidebar.number_input("Expanded Expense Ceiling (%)", value=max(115.0, float(dynamic_expense_floor_pct)), min_value=float(dynamic_expense_floor_pct), step=1.0, format="%.1f", help="The percentage of your base expenses you will spend when your after-tax net worth is above the starting watermark (must be ≥ Reduced Expense Floor).")
+    if "dynamic_expense_floor_pct" not in st.session_state:
+        st.session_state["dynamic_expense_floor_pct"] = 85.0
+    dynamic_expense_floor_pct = st.sidebar.number_input("Reduced Expense Floor (%)", key="dynamic_expense_floor_pct", min_value=0.0, step=1.0, format="%.1f", help="The percentage of your base expenses you will spend when your after-tax net worth is below the starting watermark.")
+    st.session_state["dynamic_expense_ceiling_pct"] = max(
+        float(st.session_state.get("dynamic_expense_ceiling_pct", 115.0)),
+        float(dynamic_expense_floor_pct),
+    )
+    dynamic_expense_ceiling_pct = st.sidebar.number_input("Expanded Expense Ceiling (%)", key="dynamic_expense_ceiling_pct", min_value=float(dynamic_expense_floor_pct), step=1.0, format="%.1f", help="The percentage of your base expenses you will spend when your after-tax net worth is above the starting watermark (must be ≥ Reduced Expense Floor).")
 elif spending_strategy == "Vanguard Dynamic":
     twr_pct = st.sidebar.number_input(
         "Target Withdrawal Rate (%)",
@@ -581,6 +604,7 @@ elif spending_strategy == "Vanguard Dynamic":
         min_value=0.0,
         step=0.1,
         format="%.2f",
+        disabled=not alloc_valid,
         on_change=on_twr_change,
         help="Target annual total withdrawal rate (covering both net living expenses and estimated taxes) as a % of total portfolio net worth. Bi-directionally synchronized with Annual Base Expenses (" + CCY + ")."
     )
@@ -608,7 +632,7 @@ if IS_AT:
     )
 else:
     monthly_ahv = st.sidebar.number_input("Expected Monthly AHV Pension from age 65 (CHF)", value=2000, min_value=0, step=100, key="monthly_ahv_input", help="The monthly AHV pension you expect to receive starting at age 65 (in today's CHF, adjusted annually for CPI inflation in the simulation).")
-dividend_yield = st.sidebar.number_input("Dividend Yield (%)", value=1.5, min_value=0.0, step=0.1, format="%.1f", key="dividend_yield_pct", help="Expected annual dividend yield on US and Non-US equity holdings.") / 100.0
+dividend_yield = st.sidebar.number_input("Dividend Yield (%)", value=1.5, min_value=0.0, max_value=99.9, step=0.1, format="%.1f", key="dividend_yield_pct", help="Expected annual dividend yield on US and Non-US equity holdings.") / 100.0
 
 if not IS_AT:
     st.sidebar.selectbox(
@@ -625,7 +649,7 @@ if not IS_AT:
             "15%, so part of the withholding is lost.\n"
             "- Ireland-domiciled ETF: the fund loses the 15% and you are taxed on the net distribution; there is "
             "nothing to credit.\n"
-            "- Ignore: no withholding tax (previous model).\n\n"
+            "- Ignore: no withholding tax.\n\n"
             "Non-US dividends are modelled without foreign withholding tax."
         ),
     )
@@ -733,24 +757,16 @@ else:
             st.session_state[_key] = round(_mean * 100.0, 1)
 
 
-def _mark_mc_us_edited():
-    st.session_state["_user_edited_mc_ret_us"] = True
-
-
-def _mark_mc_exus_edited():
-    st.session_state["_user_edited_mc_ret_exus"] = True
-
-
-def _mark_mc_gold_edited():
-    st.session_state["_user_edited_mc_ret_gold"] = True
+def _on_mc_mean_change(key: str, flag: str, default_pct: float) -> None:
+    st.session_state[flag] = not np.isclose(float(st.session_state[key]), default_pct, atol=0.05)
 
 
 inflation_mean = st.sidebar.number_input("Inflation Mean (%)", value=round(_hist_infl_mean * 100.0, 1), min_value=_min_ret_pct, step=0.1, format="%.1f", help="Expected average annual inflation rate for Monte Carlo. Default = history." + _hist_help(_hist_infl_mean)) / 100.0
 inflation_std = st.sidebar.number_input("Inflation Volatility (%)", value=round(_hist_infl_std * 100.0, 1), min_value=0.0, step=0.1, format="%.1f", help="Expected volatility of inflation for Monte Carlo. Default = history." + f" Historic {_hist_span}: {_hist_infl_std * 100:.1f}% (dominated by the 1920s deflation and the 1940s/1970s inflation spikes).") / 100.0
-ret_us = st.sidebar.number_input("US Stocks Nominal Mean (%)", key="mc_ret_us_pct", min_value=_min_ret_pct, step=0.1, format="%.1f", on_change=_mark_mc_us_edited, help=f"Expected nominal arithmetic mean return for US Stocks in {CCY}. Default = history under the PPP assumption above." + _hist_help(_hist_us_mean, foreign=True) + f" (Raw S&P 500 CAGR: {_us_usd_cagr:.1f}% in USD, {_us_home_cagr:.1f}% in {CCY}.)") / 100.0
-ret_non_us = st.sidebar.number_input("Non-US Stocks Nominal Mean (%)", key="mc_ret_exus_pct", min_value=_min_ret_pct, step=0.1, format="%.1f", on_change=_mark_mc_exus_edited, help=f"Expected nominal arithmetic mean return for Non-US Stocks in {CCY} terms. Default = history under the PPP assumption above." + _hist_help(_hist_exus_mean, foreign=True)) / 100.0
-ret_cash = st.sidebar.number_input(f"{CCY} Cash Nominal Mean (%)", min_value=_min_ret_pct, step=0.1, format="%.1f", key="ret_cash_pct", help=f"Expected nominal mean return for {CCY} Cash (also used as the contractual taxable savings interest floor in Year 0 tax sync and Monte Carlo). Default {CDEF.cash_rate * 100:.1f}%" + (" (ECB, Austrian household deposits, Sep 2026: agreed maturity ≤ 1y 2.18%, notice deposits 2.05%)." if IS_AT else ".") + _hist_help(_hist_cash_mean)) / 100.0
-ret_gold = st.sidebar.number_input("Gold Nominal Mean (%)", key="mc_ret_gold_pct", min_value=_min_ret_pct, step=0.1, format="%.1f", on_change=_mark_mc_gold_edited, help=f"Expected nominal arithmetic mean return for Gold in {CCY} terms. Default = history under the PPP assumption above." + _hist_help(_hist_gold_mean, foreign=True)) / 100.0
+ret_us = st.sidebar.number_input("US Stocks Nominal Mean (%)", key="mc_ret_us_pct", min_value=_min_ret_pct, step=0.1, format="%.1f", on_change=_on_mc_mean_change, args=("mc_ret_us_pct", "_user_edited_mc_ret_us", round(_hist_us_mean * 100.0, 1)), help=f"Expected nominal arithmetic mean return for US Stocks in {CCY}. Default = history under the PPP assumption above." + _hist_help(_hist_us_mean, foreign=True) + f" (Raw S&P 500 CAGR: {_us_usd_cagr:.1f}% in USD, {_us_home_cagr:.1f}% in {CCY}.)") / 100.0
+ret_non_us = st.sidebar.number_input("Non-US Stocks Nominal Mean (%)", key="mc_ret_exus_pct", min_value=_min_ret_pct, step=0.1, format="%.1f", on_change=_on_mc_mean_change, args=("mc_ret_exus_pct", "_user_edited_mc_ret_exus", round(_hist_exus_mean * 100.0, 1)), help=f"Expected nominal arithmetic mean return for Non-US Stocks in {CCY} terms. Default = history under the PPP assumption above." + _hist_help(_hist_exus_mean, foreign=True)) / 100.0
+ret_cash = st.sidebar.number_input(f"{CCY} Cash Nominal Mean (%)", min_value=_min_ret_pct, step=0.1, format="%.1f", key="ret_cash_pct", help=f"Expected nominal mean return for {CCY} Cash (also used as the cash yield in the Year-0 tax estimate and Monte Carlo). Default {CDEF.cash_rate * 100:.1f}%" + (" (ECB, Austrian household deposits, Sep 2026: agreed maturity ≤ 1y 2.18%, notice deposits 2.05%)." if IS_AT else ".") + _hist_help(_hist_cash_mean)) / 100.0
+ret_gold = st.sidebar.number_input("Gold Nominal Mean (%)", key="mc_ret_gold_pct", min_value=_min_ret_pct, step=0.1, format="%.1f", on_change=_on_mc_mean_change, args=("mc_ret_gold_pct", "_user_edited_mc_ret_gold", round(_hist_gold_mean * 100.0, 1)), help=f"Expected nominal arithmetic mean return for Gold in {CCY} terms. Default = history under the PPP assumption above." + _hist_help(_hist_gold_mean, foreign=True)) / 100.0
 ret_btc = st.sidebar.number_input(
     "Bitcoin Nominal Mean (%)",
     key="ret_btc_pct",  # stable key: the help text names the currency, which would reset the input on a country switch
@@ -823,7 +839,7 @@ if IS_AT:
         key="bracket_indexation_pct",
         min_value=0.0,
         max_value=100.0,
-        step=5.0,
+        step=0.1,
         format="%.1f",
         help="How much of each year's inflation is passed through to the income tax bracket edges, the pensioner "
              "tax credit, the § 67 special-payment thresholds (incl. the EUR 620 allowance and EUR 2,615 Freigrenze), "
@@ -879,6 +895,11 @@ else:
     ) / 100.0
     health_insurance_monthly = HEALTH_SELF_INSURANCE_MONTHLY  # unused outside Austria
     health_insurance_real_growth = HEALTH_SELF_INSURANCE_REAL_GROWTH  # unused outside Austria
+
+# Stop only after every sidebar widget has rendered so Streamlit preserves widget state
+# while the user edits the allocation across two inputs.
+if not alloc_valid:
+    st.stop()
 
 if hist_num_runs == 0:
     st.error("Cannot run simulation. Duration is too long for the available historic data.")
@@ -998,7 +1019,7 @@ def _tldr_help(success_pct: float) -> str:
         f"- 🚀 RICH: Median real (inflation-adjusted) ending net worth is ≥ {RICH_MULTIPLE:.0f}× starting net worth (and above target).\n"
         f"- 🪦 DEAD: Median real ending net worth hits your success criterion (> {target_desc}) but is < {RICH_MULTIPLE:.0f}× starting net worth.\n"
         f"- ⚠️ SHORTFALL: Median real ending net worth is > 0 {CCY} (solvent) but does not hit your success criterion (≤ {target_desc}).\n"
-        f"- 🛑 BROKE: Median ending net worth is ≤ 0 {CCY} (the median path runs out of money before the end of the horizon)."
+        f"- 🛑 BROKE: Median real ending net worth is ≤ 0 {CCY} (counting any path that ever depleted to ≤ 0 {CCY} as broke, even if post-65 pension inflows later refilled cash)."
     )
 
 
@@ -1044,8 +1065,9 @@ def render_results(
     hist_eff_caption: str = "",
     safe_result: SafeSpendingResult | None = None,
 ):
+    proxy_suffix = f" ({SWISS_PROXY_NOTE})" if IS_AT else ""
     header_tooltips = {
-        "Historic Backtesting": f"Replays exact contiguous historical sequences (e.g. 1928–1977, 1929–1978) from {len(HISTORIC_YEARS)} years of historical {HIST.data_label}{(" (" + SWISS_PROXY_NOTE + ")") if IS_AT else ""}. Because rolling multi-decade cohorts overlap heavily, effective sample size N_eff = T / D is surfaced alongside a 90% Wilson confidence band, and tail lines show Worst/Best Cohort instead of unsupported 5th/95th percentiles.",
+        "Historic Backtesting": f"Replays exact contiguous historical sequences (e.g. 1928–1977, 1929–1978) from {len(HISTORIC_YEARS)} years of historical {HIST.data_label}{proxy_suffix}. Because rolling multi-decade cohorts overlap heavily, effective sample size N_eff = T / D is surfaced alongside a 90% Wilson confidence band, and tail lines show Min/Max Across Cohorts instead of unsupported 5th/95th percentiles.",
         "Historic Bootstrapping": "Creates thousands of distinct retirement scenarios using the Politis–Romano (1994) Stationary Bootstrap with circular wrap-around and geometric block lengths (default mean 5 years). Preserves intra-year and multi-year macroeconomic cycles while sampling all historical years with equal 1/T probability.",
         "Monte Carlo": "Generates thousands of stochastic future paths using correlated parametric lognormal distributions based on user-configured nominal means, standard deviations, and inflation parameters."
     }
@@ -1100,7 +1122,7 @@ def render_results(
         )
 
     st.markdown(
-        f"### {_TLDR_BADGES[classify_outcome(final_net_worth, initial_nw, inflation_matrix, success_pct)]}",
+        f"### {_TLDR_BADGES[classify_outcome(final_net_worth, initial_nw, inflation_matrix, success_pct, net_worth_history=net_worth_history)]}",
         help=_tldr_help(success_pct),
     )
 
@@ -1256,9 +1278,9 @@ def render_results(
 
     if is_historic_backtest:
         # With N_eff ~ 2.1–2.6 independent cohorts, P5/P95 are statistically unsupported;
-        # show Empirical Min (Worst Cohort), quartiles (25th/50th/75th), and Empirical Max (Best Cohort).
+        # show per-year Empirical Min/Max across cohorts and quartiles (25th/50th/75th).
         percentiles = [0, 25, 50, 75, 100]
-        pct_labels = ['Worst Cohort (Min)', '25th Pct', '50th Pct', '75th Pct', 'Best Cohort (Max)']
+        pct_labels = ['Min Across Cohorts', '25th Pct', '50th Pct', '75th Pct', 'Max Across Cohorts']
     else:
         percentiles = [5, 25, 50, 75, 95]
         pct_labels = ['5th Pct', '25th Pct', '50th Pct', '75th Pct', '95th Pct']
@@ -1378,7 +1400,7 @@ def render_results(
                 if IS_AT
                 else "- Liquid Solvent (Liquid > 0): % of paths that have never exhausted accessible liquid wealth (captures Pre-AHV bridge insolvency before Age 65 while Pillar 2/3a are locked).\n"
             )
-            + "- Above Target: % of never-depleted paths whose real net worth exceeds your target ending wealth criterion at each age."
+            + "- Above Target: % of all paths that have never depleted up to each age and whose real net worth exceeds your target ending wealth criterion."
         ),
     )
     st.plotly_chart(fig_surv, width='stretch', key=f"{title}_survival")
@@ -1510,11 +1532,7 @@ def render_results(
 
     # Withdrawal Rate Chart (net portfolio withdrawals relative to beginning-of-year net worth)
     withdrawal_rate_history = beginning_of_year_withdrawal_rate(history)
-    wr_pct_labels = (
-        ['Best Cohort (Min)', '25th Pct', '50th Pct', '75th Pct', 'Worst Cohort (Max)']
-        if is_historic_backtest
-        else pct_labels
-    )
+    wr_pct_labels = pct_labels
     wr_colors = colors[::-1]
 
     fig_wr = go.Figure()

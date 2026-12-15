@@ -1,6 +1,12 @@
 import numpy as np
 
-from src.simulation_engine import SimConfig, run_simulation, get_target_weights, estimate_year_0_taxes
+from src.simulation_engine import (
+    SimConfig,
+    estimate_year_0_taxes,
+    generate_monte_carlo_inflation,
+    get_target_weights,
+    run_simulation,
+)
 from src.historic_returns import (
     get_historic_return_matrix,
     get_historic_inflation_matrix,
@@ -1544,6 +1550,14 @@ def test_sim_config_validation_extended_negative_inputs():
         args = dict(base_args)
         args['dividend_yield'] = -0.01
         SimConfig(**args)
+    with pytest.raises(ValueError, match="dividend_yield.*strictly less than 1.0"):
+        args = dict(base_args)
+        args['dividend_yield'] = 1.0
+        SimConfig(**args)
+    with pytest.raises(ValueError, match="dividend_yield.*strictly less than 1.0"):
+        args = dict(base_args)
+        args['dividend_yield'] = 1.5
+        SimConfig(**args)
         
     # Negative assets
     with pytest.raises(ValueError, match="Initial asset balances cannot be negative"):
@@ -1796,11 +1810,18 @@ def test_run_simulation_deterministic_fallback_inflation_and_deflation_clamp():
         seed=77
     )
     return_matrix = np.zeros((5, 36, 5))
-    # When inflation_matrix is None, run_simulation must be 100% deterministic via config.seed
+    # When inflation_matrix is None, run_simulation delegates to generate_monte_carlo_inflation
+    # so the draw order and deflation clamp match the standalone generator exactly.
     h1 = run_simulation(config1, return_matrix, inflation_matrix=None)
     h2 = run_simulation(config2, return_matrix, inflation_matrix=None)
+    inf_explicit = generate_monte_carlo_inflation(
+        config1.num_runs, config1.duration_years, config1.inflation_mean, config1.inflation_std, seed=config1.seed
+    )
+    h_explicit = run_simulation(config1, return_matrix, inflation_matrix=inf_explicit)
     assert np.array_equal(h1['net_worth'], h2['net_worth'])
     assert np.array_equal(h1['expenses_paid'], h2['expenses_paid'])
+    assert np.array_equal(h1['net_worth'], h_explicit['net_worth'])
+    assert np.array_equal(h1['expenses_paid'], h_explicit['expenses_paid'])
 
     # Extreme deflation (-150% inflation) must be clamped so inflation_factors stay strictly positive (> 0)
     extreme_deflation = np.full((5, 3), -1.50)

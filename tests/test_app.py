@@ -53,7 +53,7 @@ def test_app_runs_with_defaults():
     wb_mc_names = [t["name"] for t in all_charts[17]["data"]]
     wr_traces = [t for t in hist_charts[4]["data"]]
     tr_names = [t["name"] for t in hist_charts[5]["data"]]
-    assert nw_names[:5] == ["Worst Cohort (Min)", "25th Pct", "50th Pct", "75th Pct", "Best Cohort (Max)"]
+    assert nw_names[:5] == ["Min Across Cohorts", "25th Pct", "50th Pct", "75th Pct", "Max Across Cohorts"]
     assert surv_names == ["Solvent (NW > 0)", "Liquid Solvent (Liquid > 0)", "Above Target (50% Start NW)"]
     assert inc_hist_names == ["Dividends", "Cash Interest", "AHV Pension", "Capital Sold", "Inflation-Adj Start"]
     assert wb_hist_names == [
@@ -80,7 +80,7 @@ def test_app_runs_with_defaults():
         assert (int(arr[0]), int(arr[-1])) == (40, 89)
     else:
         assert (x_vals[0], x_vals[-1]) == (40, 89)
-    assert [t["name"] for t in wr_traces] == ["Best Cohort (Min)", "25th Pct", "50th Pct", "75th Pct", "Worst Cohort (Max)"]
+    assert [t["name"] for t in wr_traces] == ["Min Across Cohorts", "25th Pct", "50th Pct", "75th Pct", "Max Across Cohorts"]
     assert wr_traces[0]["line"]["color"] == "purple"
     assert wr_traces[-1]["line"]["color"] == "crimson"
     assert tr_names == ["Effective Tax Rate (50th Pct)", "Average Income Tax Rate (50th Pct)"]
@@ -124,6 +124,70 @@ def test_app_rejects_allocation_not_summing_to_100():
     assert not at.exception
     assert any("must sum to exactly 100%" in e.value for e in at.error)
     assert not at.main.header  # st.stop() before any results are rendered
+
+
+def test_two_step_allocation_edit_preserves_inputs_below_allocation():
+    """Editing an allocation across two reruns (intermediate sum != 100%) must not drop or reset
+    widgets below the allocation section (cash return, bracket indexation, expenses, MC runs)."""
+    at = AppTest.from_file("app.py", default_timeout=APP_TIMEOUT_S)
+    at.run()
+    at.sidebar.checkbox(key="safe_spending_enabled").set_value(False)
+    next(n for n in at.sidebar.number_input if n.label == "Number of Monte Carlo Runs").set_value(100)
+    next(n for n in at.sidebar.number_input if n.label == "Number of Bootstrapping Runs").set_value(100)
+    at.sidebar.number_input(key="annual_expenses").set_value(100_000)
+    at.run()
+
+    # Step 1: invalid sum (95%) stops before main results, renders the full sidebar, and disables TWR sync.
+    twr_before = at.sidebar.number_input(key="vanguard_target_rate_pct").value
+    at.sidebar.number_input(key="alloc_us_pct").set_value(45.0)
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert any("must sum to exactly 100%" in e.value for e in at.error)
+    assert not at.main.header
+    assert at.sidebar.number_input(key="vanguard_target_rate_pct").disabled
+    assert at.sidebar.number_input(key="vanguard_target_rate_pct").value == pytest.approx(twr_before)
+
+    # Editing Annual Base Expenses while allocation is invalid must not write a bogus 0-tax TWR.
+    at.sidebar.number_input(key="annual_expenses").set_value(105_000)
+    at.run()
+    assert at.sidebar.number_input(key="vanguard_target_rate_pct").value == pytest.approx(twr_before)
+
+    # Step 2: restore sum to 100% — every input below the allocation section must keep its value,
+    # and TWR resyncs with taxes included.
+    at.sidebar.number_input(key="alloc_non_us_pct").set_value(35.0)
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert not at.error, [e.value for e in at.error]
+    assert at.sidebar.number_input(key="ret_cash_pct").value == pytest.approx(1.0)
+    assert at.sidebar.number_input(key="bracket_indexation_pct").value == pytest.approx(100.0)
+    assert at.sidebar.number_input(key="annual_expenses").value == 105_000
+    assert not at.sidebar.number_input(key="vanguard_target_rate_pct").disabled
+    assert at.sidebar.number_input(key="vanguard_target_rate_pct").value > 105_000 / 3_000_000 * 100.0
+    assert next(n for n in at.sidebar.number_input if n.label == "Number of Monte Carlo Runs").value == 100
+
+
+def test_dynamic_expense_ceiling_survives_floor_edit():
+    """Editing Reduced Expense Floor must keep a custom Expanded Expense Ceiling unless floor exceeds it."""
+    at = AppTest.from_file("app.py", default_timeout=APP_TIMEOUT_S)
+    at.run()
+    at.sidebar.checkbox(key="safe_spending_enabled").set_value(False)
+    next(n for n in at.sidebar.number_input if n.label == "Number of Monte Carlo Runs").set_value(100)
+    next(n for n in at.sidebar.number_input if n.label == "Number of Bootstrapping Runs").set_value(100)
+    next(s for s in at.selectbox if s.label == "Spending Model").set_value("Dynamic (Floor & Ceiling)")
+    at.run()
+
+    at.sidebar.number_input(key="dynamic_expense_ceiling_pct").set_value(130.0)
+    at.run()
+    at.sidebar.number_input(key="dynamic_expense_floor_pct").set_value(80.0)
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.sidebar.number_input(key="dynamic_expense_ceiling_pct").value == pytest.approx(130.0)
+
+    # Raising the floor above the ceiling clamps the ceiling up cleanly without an exception.
+    at.sidebar.number_input(key="dynamic_expense_floor_pct").set_value(140.0)
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.sidebar.number_input(key="dynamic_expense_ceiling_pct").value == pytest.approx(140.0)
 
 
 def test_ppp_slider_help_matches_data_constant():
@@ -238,6 +302,18 @@ def test_user_edited_mc_return_preserved_when_ppp_slider_moves():
     assert inputs["US Stocks Nominal Mean (%)"].value == pytest.approx(7.0)
     assert inputs["Non-US Stocks Nominal Mean (%)"].value == pytest.approx(round(exus_mean * 100, 1))
     assert inputs["Gold Nominal Mean (%)"].value == pytest.approx(round(gold_mean * 100, 1))
+
+    # Returning the overridden input to the current PPP-calibrated default re-attaches it to the slider.
+    from src.historic_returns import HISTORIC_RETURNS_US_CHF, ppp_adjusted_annual_returns
+    raw_us_mean, _ = historic_lognormal_params(HISTORIC_RETURNS_US_CHF)
+    ppp0_us_mean, _ = historic_lognormal_params(ppp_adjusted_annual_returns(HISTORIC_RETURNS_US_CHF, 0.0))
+    at.sidebar.checkbox(key="safe_spending_enabled").set_value(False)
+    at.sidebar.number_input(key="mc_ret_us_pct").set_value(round(raw_us_mean * 100, 1))
+    at.run()
+    next(s for s in at.slider if s.label.startswith("Real CHF Appreciation")).set_value(0.0)
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.sidebar.number_input(key="mc_ret_us_pct").value == pytest.approx(round(ppp0_us_mean * 100, 1))
 
 
 def test_vanguard_bidirectional_sync_and_sidebar_modes():
