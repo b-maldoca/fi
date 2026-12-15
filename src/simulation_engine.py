@@ -116,7 +116,7 @@ class SimConfig:
     # W-8BEN; 0 ignores it). `us_withholding_credit=True` models US-domiciled holdings (single US
     # stocks or US ETFs): the withholding is credited against Swiss income tax via form DA-1, up to the
     # Swiss tax on those dividends. False models e.g. an Ireland-domiciled ETF, where the fund loses
-    # the withholding and there is nothing to credit. Ignored in AT (assumed fully credited, PRD §8.2).
+    # the withholding and there is nothing to credit. Ignored in AT (assumed fully credited, PRD §6.2).
     us_dividend_withholding_rate: float = US_DIVIDEND_WITHHOLDING_RATE
     us_withholding_credit: bool = True
 

@@ -5,7 +5,7 @@ the tax jurisdiction (income/wealth taxes, mandatory social contributions, pensi
 lump-sum liquidations and the tax still owed on them) is reached through the
 `Jurisdiction` returned by `get_jurisdiction(config.country)`.
 
-Implemented: Switzerland (Canton Zurich), `"CH"`, and Austria, `"AT"` (PRD §8 /
+Implemented: Switzerland (Canton Zurich), `"CH"`, and Austria, `"AT"` (PRD §6 /
 Design Doc §7; tax rules in `tax_engine_at`).
 """
 
@@ -498,7 +498,7 @@ class Austria(_BaseJurisdiction):
         plus real wage growth (see `health_self_insurance_annual`).
 
         `us_dividends` is ignored: the 15% US withholding tax is assumed fully credited against the
-        27.5% KESt (PRD §8.2), so it does not change the total.
+        27.5% KESt (PRD §6.2), so it does not change the total.
         """
         gains = np.zeros(total_liquid_end.shape[0]) if realized_gains is None else realized_gains
         inflation = np.ones(total_liquid_end.shape[0]) if inflation_factors is None else inflation_factors

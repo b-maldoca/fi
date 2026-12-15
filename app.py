@@ -470,7 +470,7 @@ cantonal_multiplier = ZURICH_CANTONAL_MULTIPLIER  # Zurich Cantonal Steuerfuss f
 def _live_us_withholding() -> tuple[float, bool]:
     """Current US withholding setting (the input is rendered further down the sidebar)."""
     if IS_AT:
-        # Austria credits the 15% US withholding tax against the 27.5% KESt (PRD §8.2): no effect.
+        # Austria credits the 15% US withholding tax against the 27.5% KESt (PRD §6.2): no effect.
         return US_DIVIDEND_WITHHOLDING_RATE, True
     return US_WITHHOLDING_OPTIONS[st.session_state["us_withholding_choice"]]
 

@@ -71,7 +71,7 @@ PENSIONER_CREDIT_FULL_UP_TO = 21_614.0
 PENSIONER_CREDIT_ZERO_FROM = 31_494.0
 
 # § 16 ASVG voluntary health self-insurance (always charged before the pension in the simulator,
-# PRD §8.1). The contribution is a fixed share (~8.17%) of the monthly Hoechstbeitragsgrundlage
+# PRD §6.1). The contribution is a fixed share (~8.17%) of the monthly Hoechstbeitragsgrundlage
 # (2024: 495.58, 2025: 526.79, 2026: 565.25), which moves with the wage-based Aufwertungszahl
 # (§ 108a ASVG), not with CPI.
 HEALTH_SELF_INSURANCE_MONTHLY = 565.25

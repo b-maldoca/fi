@@ -6,7 +6,7 @@ Offline. Run `scripts/fetch_source_data.py` first if the sources need refreshing
     python scripts/build_historic_returns.py                  # CHF -> src/historic_returns.py
     python scripts/build_historic_returns.py --currency EUR   # EUR -> src/historic_returns_eur.py
 
-EUR build (Austria, PRD §8.6.F): the USD index levels are converted at month-end EUR/USD and
+EUR build (Austria, PRD §6.4.F): the USD index levels are converted at month-end EUR/USD and
 deflated with Austrian CPI. SWISS DATA STANDS IN where no usable Austrian data exists:
   1922-1957 : inflation = Swiss CPI (chained onto Austrian CPI at Dec 1957), EUR Cash = Swiss
               savings rate, EUR/USD = relative-PPP-implied rate (Swiss vs US CPI), not a market rate.
@@ -294,7 +294,7 @@ def build(currency: str = 'CHF', output: str | None = None) -> str:
         swiss_flag = {y: y <= SWISS_PROXY_LAST_YEAR for y in years}
         cash_flag = {y: y <= CASH_SWISS_PROXY_LAST_YEAR for y in years}
         t_extra_arrays = f'''
-# SWISS-DATA STAND-INS (PRD §8.6.F). True where that calendar year's inflation
+# SWISS-DATA STAND-INS (PRD §6.4.F). True where that calendar year's inflation
 # (HISTORIC_AUSTRIAN_INFLATION) is the Swiss CPI, its EUR Cash return is the Swiss savings
 # rate and its EUR/USD rate is PPP-implied rather than observed ({years[0]}-{SWISS_PROXY_LAST_YEAR}).
 SWISS_PROXY_LAST_YEAR = {SWISS_PROXY_LAST_YEAR}

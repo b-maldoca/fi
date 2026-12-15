@@ -788,7 +788,7 @@ HISTORIC_AUSTRIAN_INFLATION = np.array([
     0.01914734, 0.01687950, 0.01198037, 0.04250464, 0.10165549, 0.05588674, 0.02046577, 0.03757492,
 ])
 
-# SWISS-DATA STAND-INS (PRD §8.6.F). True where that calendar year's inflation
+# SWISS-DATA STAND-INS (PRD §6.4.F). True where that calendar year's inflation
 # (HISTORIC_AUSTRIAN_INFLATION) is the Swiss CPI, its EUR Cash return is the Swiss savings
 # rate and its EUR/USD rate is PPP-implied rather than observed (1922-1957).
 SWISS_PROXY_LAST_YEAR = 1957
