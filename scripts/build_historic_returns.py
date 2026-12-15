@@ -24,8 +24,9 @@ Key differences from the previous version of this pipeline:
 
 2. GENUINE EX-US DATA before 1970. data/ex_us_stocks.csv is byte-identical to
    data/us_stocks.csv until Dec 1969, so it carries no ex-US information at all.
-   For 1900-1969 we substitute a GDP-weighted index (12-15 countries per year in 1922-1969) built from the
-   Jorda-Schularick-Taylor Macrohistory Database (data/jst_exus_usd.csv).
+   For 1900-1969 we substitute a real-GDP-weighted index (13-15 countries per year in 1922-1969,
+   weighted by Maddison real GDP `rgdpmad * pop`) built from the Jorda-Schularick-Taylor
+   Macrohistory Database (data/jst_exus_usd.csv).
 
 3. CORRECTED USD/CHF. data/usd_chf.csv is now rebuilt from FRED DEXSZUS
    (true month-end) for 1971+, replacing a hand-extended tail that was wrong by
@@ -90,7 +91,7 @@ if CCY == 'CHF':
     home_cash_rate = ch_cash_df['retail_rate']
 else:
     # ------------------------------------------------- EUR (Austria) composites
-    ch_cpi, ch_fx = cpi, fx
+    ch_cpi = cpi
     at_fx = load_monthly('usd_eur.csv')          # EUR per USD, month-end, 1957+
     at_cpi = load_monthly('at_inflation.csv')    # Austrian CPI, monthly, 1948+
     at_cash_df = pd.read_csv(os.path.join(DATA, 'at_cash_rate.csv')).set_index('year')
@@ -303,7 +304,7 @@ def fmt_bool(d):
 header = f'''# ============================================================================
 # GENERATED FILE - do not edit by hand.
 # Regenerate with: python scripts/build_historic_returns.py
-# (run scripts/fetch_source_data.py first to refresh the raw sources; delete .cache/ to re-download)
+# (run scripts/fetch_source_data.py first to refresh the raw sources; pass --refresh to re-download)
 # ============================================================================
 #
 # Provenance & Data Sources (built {pd.Timestamp.today():%Y-%m-%d}):
@@ -322,7 +323,8 @@ header = f'''# =================================================================
 # 2. Non-US Equities -- SPLICED, because data/ex_us_stocks.csv is byte-identical
 #    to data/us_stocks.csv for all 1188 months Jan 1871 - Dec 1969 and therefore
 #    contains no ex-US information before MSCI EAFE's Dec 1969 inception.
-#      {START_YEAR}-{EXUS_REAL_FROM-1}: GDP-weighted index of 12-15 countries per year from the Jorda-
+#      {START_YEAR}-{EXUS_REAL_FROM-1}: real-GDP-weighted index (`rgdpmad * pop`, 13-15 countries per year,
+#                 excluding the 4 German currency-reform rows 1923-24/1948-49) from the Jorda-
 #                 Schularick-Taylor Macrohistory Database R6 (data/jst_exus_usd.csv).
 #                 ANNUAL only, so expanded to 12 equal geometric months.
 #                 See MONTHLY_EXUS_IS_SMOOTHED.
@@ -342,9 +344,8 @@ header = f'''# =================================================================
 #    the 2025 CHF equity return by roughly 16pp.
 #
 # 4. Swiss Inflation -- data/ch_inflation.csv, monthly, 1921-present.
-#    Swiss CPI via the Federal Statistical Office (FSO/BFS).
-#    Known gaps: February 2020 is missing; the 2024-25 extension is quantised
-#    to 0.1% steps. Only December values are used here.
+#    Swiss CPI (LIK) via SNB cube `plkopr` (D0=LD2010100, FSO/BFS). Complete monthly
+#    series from Jan 1921 with no gaps; only December values are used here.
 #
 # 5. Gold -- data/gold_usd.csv x data/usd_chf.csv.
 #      {GOLD_REAL_FROM}+    : LBMA London PM fix, REAL MONTHLY.
@@ -688,7 +689,7 @@ def get_historic_return_matrix(
     """
     Returns a return matrix of shape (num_runs, duration_months, 5) for 5 asset classes:
     0: US Stocks      (empirical S&P 500 total return in {CCY}, real monthly)
-    1: Non-US Stocks  (JST GDP-weighted ex-US before {EXUS_REAL_FROM}, real monthly after)
+    1: Non-US Stocks  (JST real-GDP-weighted ex-US before {EXUS_REAL_FROM}, real monthly after)
 {T_CASH_DOC}
     3: Gold           (LBMA in {CCY}; pegged before {GOLD_REAL_FROM})
     4: Bitcoin        (synthetic lognormal, correlated with US Stocks at rho=btc_equity_corr)
