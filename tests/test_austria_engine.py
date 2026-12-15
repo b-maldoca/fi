@@ -66,6 +66,20 @@ def test_zero_returns_only_health_self_insurance():
     np.testing.assert_allclose(history["tax_components"]["kest"][:, 0], 0.0)
     np.testing.assert_allclose(history["realized_gains"], 0.0, atol=1e-9)
     assert history["initial_net_worth_after_tax"] == history["initial_net_worth"]
+    # Regression: Day-0 watermark must stay exact even when Cash Tent weight rescaling differs by 1 ULP.
+    tent_cfg = _config(
+        initial_liquid_wealth=3_250_000.0,
+        alloc_us_stocks=0.50,
+        alloc_non_us_stocks=0.30,
+        alloc_chf_cash=0.10,
+        alloc_gold=0.03,
+        alloc_bitcoin=0.07,
+        rebalance_strategy="Cash Tent",
+        annual_base_expenses=85_000.0,
+        dividend_yield=0.015,
+    )
+    tent_hist = run_simulation(tent_cfg, np.zeros((1, 12, 5)), _zero_inflation(tent_cfg))
+    assert tent_hist["initial_net_worth_after_tax"] == tent_hist["initial_net_worth"]
 
 
 def test_outflow_sale_pays_tax_on_its_own_gains():

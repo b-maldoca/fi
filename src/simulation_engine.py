@@ -259,6 +259,24 @@ class SimConfig:
         if not isinstance(self.us_withholding_credit, (bool, np.bool_)):
             raise ValueError(f"us_withholding_credit ({self.us_withholding_credit!r}) must be a bool.")
 
+    @property
+    def initial_net_worth(self) -> float:
+        """Starting net worth: taxable liquid wealth plus Pillar 2 and all Pillar 3a balances."""
+        return self.initial_liquid_wealth + self.initial_pillar_2 + sum(self.initial_pillar_3a_accounts)
+
+    def base_weights(self) -> np.ndarray:
+        """Target sleeve weights `[US, Non-US, Cash, Gold, Bitcoin]`."""
+        return np.array(
+            [
+                self.alloc_us_stocks,
+                self.alloc_non_us_stocks,
+                self.alloc_chf_cash,
+                self.alloc_gold,
+                self.alloc_bitcoin,
+            ],
+            dtype=float,
+        )
+
 
 def _cash_tent_weights_for_year(
     base_weights: np.ndarray,
@@ -304,13 +322,7 @@ def estimate_year_0_tax_breakdown(config: SimConfig) -> AnnualTaxes:
     """
     jurisdiction = get_jurisdiction(config.country)
     init_wealth = jurisdiction.year_0_liquid_wealth(config)
-    base_weights = np.array([
-        config.alloc_us_stocks,
-        config.alloc_non_us_stocks,
-        config.alloc_chf_cash,
-        config.alloc_gold,
-        config.alloc_bitcoin,
-    ], dtype=float)
+    base_weights = config.base_weights()
 
     breakdown = year_0_tax_assessment(jurisdiction, config, init_wealth, base_weights)
     if config.rebalance_strategy == "Cash Tent" and config.tent_duration_years > 0 and init_wealth > 0:
@@ -331,13 +343,7 @@ def get_target_weights(config: SimConfig, year: int) -> np.ndarray:
     Returns the target asset allocation weights for a given simulation year.
     Supports constant target weights or dynamic Cash Tent glidepath weights.
     """
-    base_weights = np.array([
-        config.alloc_us_stocks,
-        config.alloc_non_us_stocks,
-        config.alloc_chf_cash,
-        config.alloc_gold,
-        config.alloc_bitcoin
-    ], dtype=float)
+    base_weights = config.base_weights()
     
     if config.rebalance_strategy != 'Cash Tent':
         return base_weights
@@ -461,13 +467,151 @@ def _cash_spent_first(
     return np.where(cash_first, positive_cash, distributed)
 
 
-def run_simulation(config: SimConfig, return_matrix: np.ndarray, inflation_matrix: np.ndarray = None) -> dict:
+def _after_tax_net_worth(
+    jurisdiction,
+    config: SimConfig,
+    liquid_assets: np.ndarray,
+    cost_basis: np.ndarray,
+    pillar_2: np.ndarray,
+    pillar_3a: list[np.ndarray],
+    from_age: int,
+    bracket_factors: np.ndarray,
+    carried_taxable_gains: np.ndarray,
+    realized_gains_this_year: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Returns `(gross_net_worth, after_tax_net_worth)` for watermark comparisons."""
+    total_p3a = sum(pillar_3a) if pillar_3a else np.zeros(liquid_assets.shape[0])
+    gross_nw = np.sum(liquid_assets, axis=1) + pillar_2 + total_p3a
+    gains = (
+        _unassessed_gains(liquid_assets, cost_basis, carried_taxable_gains, realized_gains_this_year)
+        if jurisdiction.taxes_capital_gains
+        else None
+    )
+    after_tax_nw = gross_nw - jurisdiction.latent_tax(config, pillar_2, pillar_3a, from_age, bracket_factors, gains)
+    return gross_nw, after_tax_nw
+
+
+def _threshold_rebalance_mask(
+    liquid_assets: np.ndarray,
+    total_liquid: np.ndarray,
+    target_weights: np.ndarray,
+    threshold: float,
+) -> np.ndarray:
+    """Runs whose max absolute sleeve-weight drift exceeds `threshold`."""
+    safe_total = np.where(total_liquid > 0, total_liquid, 1.0)[:, None]
+    drift = np.max(np.abs(liquid_assets / safe_total - target_weights), axis=1)
+    return drift > threshold
+
+
+def _compute_annual_expenses(
+    config: SimConfig,
+    current_nw_before_expenses: np.ndarray,
+    nw_after_tax_before_expenses: np.ndarray,
+    inflation_adjusted_watermark: np.ndarray,
+    is_below_watermark: np.ndarray,
+    inflation_factors: np.ndarray,
+    vanguard_prev_expenses: np.ndarray,
+    vanguard_prev_inflation: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Computes year-end living expenses and updates Vanguard Dynamic state."""
+    if config.spending_strategy == "Vanguard Dynamic":
+        prior_exp_inflated = vanguard_prev_expenses * (inflation_factors / vanguard_prev_inflation)
+        target_exp = config.vanguard_target_rate * np.maximum(0, current_nw_before_expenses)
+        floor_exp = prior_exp_inflated * (1.0 - config.vanguard_floor_pct)
+        ceiling_exp = prior_exp_inflated * (1.0 + config.vanguard_ceiling_pct)
+        current_expenses = np.clip(target_exp, floor_exp, ceiling_exp)
+        return current_expenses, current_expenses.copy(), inflation_factors.copy()
+    if config.spending_strategy == "Dynamic (Floor & Ceiling)":
+        base_exp = config.annual_base_expenses * inflation_factors
+        is_above_watermark = nw_after_tax_before_expenses > inflation_adjusted_watermark
+        current_expenses = np.where(
+            is_below_watermark,
+            base_exp * config.dynamic_expense_floor_pct,
+            np.where(is_above_watermark, base_exp * config.dynamic_expense_ceiling_pct, base_exp),
+        )
+        return current_expenses, vanguard_prev_expenses, vanguard_prev_inflation
+    return config.annual_base_expenses * inflation_factors, vanguard_prev_expenses, vanguard_prev_inflation
+
+
+def _solve_outflow_taxes(
+    assess,
+    annual_taxes: AnnualTaxes,
+    current_expenses: np.ndarray,
+    liquid_assets: np.ndarray,
+    cost_basis: np.ndarray,
+    cash_first: np.ndarray,
+    distributed_cash: np.ndarray | None,
+    taxable_gains_before_sale: np.ndarray,
+) -> AnnualTaxes:
+    """Solves `h(S) = expenses + taxes(gains_so_far + gain(S)) - S = 0` via Illinois regula falsi."""
+    gain_fraction, cash_spent_first, sale_cap = _outflow_sale_gain_profile(
+        liquid_assets, cost_basis, cash_first, distributed_cash
+    )
+
+    def _gain_for_sale(s: np.ndarray) -> np.ndarray:
+        return gain_fraction * np.maximum(0.0, np.minimum(s, sale_cap) - cash_spent_first)
+
+    taxes_at_0 = annual_taxes.total
+    taxes_at_cap = assess(taxable_gains_before_sale + _gain_for_sale(sale_cap)).total
+    lo = np.maximum(0.0, current_expenses + np.minimum(taxes_at_0, taxes_at_cap))
+    hi = np.maximum(0.0, current_expenses + np.maximum(taxes_at_0, taxes_at_cap))
+    if np.allclose(lo, hi, rtol=0.0, atol=1e-12):
+        return annual_taxes
+
+    def _sale_residual(s: np.ndarray) -> np.ndarray:
+        return current_expenses + assess(taxable_gains_before_sale + _gain_for_sale(s)).total - s
+
+    f_lo = _sale_residual(lo)
+    f_hi = _sale_residual(hi)
+    # Collapse runs whose root already sits on an endpoint before iterating.
+    lo_done = np.abs(f_lo) <= 1e-10
+    hi_done = (~lo_done) & (np.abs(f_hi) <= 1e-10)
+    hi = np.where(lo_done, lo, hi)
+    lo = np.where(hi_done, hi, lo)
+    f_hi = np.where(lo_done, f_lo, f_hi)
+    f_lo = np.where(hi_done, f_hi, f_lo)
+    num_runs = lo.shape[0]
+    side = np.zeros(num_runs, dtype=int)
+    prev_probed = np.zeros(num_runs, dtype=bool)
+    for _ in range(OUTFLOW_TAX_MAX_ITERS):
+        if np.all(hi - lo <= 2.0 * np.spacing(np.maximum(1.0, np.abs(hi)))):
+            break
+        denom = f_lo - f_hi
+        x = np.where(denom > 0.0, lo + f_lo * (hi - lo) / np.where(denom > 0.0, denom, 1.0), lo)
+        snap_lo = (hi > lo) & (x <= lo)
+        snap_hi = (hi > lo) & (x >= hi)
+        snapped = snap_lo | snap_hi
+        # On a first float snap, probe 1 ULP inside to collapse immediately if the
+        # endpoint is already the nearest float64 root; bisect on a repeat snap.
+        probe = np.where(snap_lo, np.nextafter(lo, hi), np.nextafter(hi, lo))
+        x = np.where(
+            snapped,
+            np.where(prev_probed, 0.5 * (lo + hi), probe),
+            np.clip(x, lo, hi),
+        )
+        prev_probed = snapped & (~prev_probed)
+        fx = _sale_residual(x)
+        converged = np.abs(fx) <= 1e-10
+        pos = fx >= 0.0
+        # Illinois safeguard: halve the stale endpoint's residual when the same side is hit twice.
+        f_hi = np.where(pos & (side == 1), 0.5 * f_hi, f_hi)
+        f_lo = np.where(~pos & (side == -1), 0.5 * f_lo, f_lo)
+        side = np.where(pos, 1, -1)
+        lo = np.where(converged | pos, x, lo)
+        hi = np.where(converged | ~pos, x, hi)
+        f_lo = np.where(converged | pos, fx, f_lo)
+        f_hi = np.where(converged | ~pos, fx, f_hi)
+    return assess(taxable_gains_before_sale + _gain_for_sale(0.5 * (lo + hi)))
+
+
+def run_simulation(config: SimConfig, return_matrix: np.ndarray, inflation_matrix: np.ndarray | None = None) -> dict:
     """
     Executes the multi-asset monthly simulation loop.
     return_matrix shape: (num_runs, duration_months, 5)
     """
     num_runs = config.num_runs
-    duration_months = config.duration_years * 12
+    duration_years = config.duration_years
+    duration_months = duration_years * 12
 
     expected_ret_shape = (num_runs, duration_months, 5)
     if return_matrix.shape != expected_ret_shape:
@@ -514,33 +658,36 @@ def run_simulation(config: SimConfig, return_matrix: np.ndarray, inflation_matri
     pillar_2 = np.full(num_runs, config.initial_pillar_2, dtype=float)
     pillar_3a = [np.full(num_runs, acc, dtype=float) for acc in config.initial_pillar_3a_accounts]
     
-    initial_net_worth = config.initial_liquid_wealth + config.initial_pillar_2 + sum(config.initial_pillar_3a_accounts)
+    initial_net_worth = config.initial_net_worth
     # Watermark decisions (Smart Cash Buffer, Dynamic Floor & Ceiling, "Years Below") compare
     # *after-tax* net worth: pension balances are pre-tax claims that lose the capital withdrawal
-    # tax on payout (Austria: the KESt still owed on unrealized gains). Both sides of the comparison are net, so a pension-heavy portfolio is not
-    # flagged as "below watermark" merely because the tax is realized at 60-65.
+    # tax on payout (Austria: the KESt still owed on unassessed gains). Both sides of the comparison
+    # are net, so a pension-heavy portfolio is not flagged as "below watermark" merely because the
+    # tax is realized at 60-65.
     initial_net_worth_after_tax = initial_net_worth - jurisdiction.latent_tax(
-        config, pillar_2, pillar_3a, config.start_age, np.ones(num_runs),
-        _unassessed_gains(liquid_assets, cost_basis, carried_taxable_gains, realized_gains_this_year)
-        if jurisdiction.taxes_capital_gains
-        else None,
+        config,
+        pillar_2,
+        pillar_3a,
+        config.start_age,
+        np.ones(num_runs),
+        np.zeros(num_runs) if jurisdiction.taxes_capital_gains else None,
     )
-    
-    history_net_worth = np.zeros((duration_months // 12, num_runs))
-    history_liquid = np.zeros((duration_months // 12, num_runs))
-    history_liquid_by_class = np.zeros((duration_months // 12, num_runs, 5))
-    history_pillar_2 = np.zeros((duration_months // 12, num_runs))
-    history_pillar_3a = np.zeros((duration_months // 12, num_runs))
-    history_taxes = np.zeros((duration_months // 12, num_runs))
-    history_expenses = np.zeros((duration_months // 12, num_runs))
-    history_income_divs = np.zeros((duration_months // 12, num_runs))
-    history_income_interest = np.zeros((duration_months // 12, num_runs))
-    history_income_ahv = np.zeros((duration_months // 12, num_runs))
-    history_unfunded_deficit = np.zeros((duration_months // 12, num_runs))
-    history_below_watermark = np.zeros((duration_months // 12, num_runs), dtype=bool)
-    history_cost_basis_by_class = np.zeros((duration_months // 12, num_runs, 5))
-    history_realized_gains = np.zeros((duration_months // 12, num_runs))
-    history_unrealized_gains = np.zeros((duration_months // 12, num_runs))
+
+    history_net_worth = np.zeros((duration_years, num_runs))
+    history_liquid = np.zeros((duration_years, num_runs))
+    history_liquid_by_class = np.zeros((duration_years, num_runs, 5))
+    history_pillar_2 = np.zeros((duration_years, num_runs))
+    history_pillar_3a = np.zeros((duration_years, num_runs))
+    history_taxes = np.zeros((duration_years, num_runs))
+    history_expenses = np.zeros((duration_years, num_runs))
+    history_income_divs = np.zeros((duration_years, num_runs))
+    history_income_interest = np.zeros((duration_years, num_runs))
+    history_income_ahv = np.zeros((duration_years, num_runs))
+    history_unfunded_deficit = np.zeros((duration_years, num_runs))
+    history_below_watermark = np.zeros((duration_years, num_runs), dtype=bool)
+    history_cost_basis_by_class = np.zeros((duration_years, num_runs, 5))
+    history_realized_gains = np.zeros((duration_years, num_runs))
+    history_unrealized_gains = np.zeros((duration_years, num_runs))
     history_tax_components: dict[str, np.ndarray] = {}
     history_tax_details: dict[str, np.ndarray] = {}
     
@@ -657,26 +804,18 @@ def run_simulation(config: SimConfig, return_matrix: np.ndarray, inflation_matri
             elif config.rebalance_strategy == 'Quarterly' and month_of_year % 3 == 2:
                 do_rebalance[:] = True
             elif config.rebalance_strategy == 'Threshold':
-                current_total = np.sum(liquid_assets, axis=1, keepdims=True)
-                current_total_safe = np.where(current_total > 0, current_total, 1.0)
-                current_weights = liquid_assets / current_total_safe
-                drift = np.max(np.abs(current_weights - current_target_weights), axis=1)
-                do_rebalance = (drift > config.rebalance_threshold)
+                do_rebalance = _threshold_rebalance_mask(
+                    liquid_assets, total_liquid_val, current_target_weights, config.rebalance_threshold
+                )
 
             do_rebalance &= is_solvent
 
             if config.enable_smart_selling and np.any(do_rebalance):
-                current_p3a = sum(pillar_3a) if pillar_3a else np.zeros(num_runs)
                 # This year's liquidation already ran at month 0, so the remaining schedule starts next year.
-                current_nw_after_tax = (np.sum(liquid_assets, axis=1) + pillar_2 + current_p3a
-                                        - jurisdiction.latent_tax(
-                                            config, pillar_2, pillar_3a, current_age + 1, bracket_factors,
-                                            _unassessed_gains(
-                                                liquid_assets, cost_basis, carried_taxable_gains, realized_gains_this_year
-                                            )
-                                            if jurisdiction.taxes_capital_gains
-                                            else None,
-                                        ))
+                _, current_nw_after_tax = _after_tax_net_worth(
+                    jurisdiction, config, liquid_assets, cost_basis, pillar_2, pillar_3a,
+                    current_age + 1, bracket_factors, carried_taxable_gains, realized_gains_this_year,
+                )
                 is_downturn = current_nw_after_tax < initial_net_worth_after_tax * inflation_factors
                 do_rebalance[is_downturn] = False
 
@@ -688,47 +827,25 @@ def run_simulation(config: SimConfig, return_matrix: np.ndarray, inflation_matri
             
         # 6. Annual Taxation, Spending & Outflow Deduction (Month 11)
         if month_of_year == 11:
-            # Spending Model Adjustment
-            total_p3a_current = sum(pillar_3a) if pillar_3a else np.zeros(num_runs)
-            current_nw_before_expenses = np.sum(liquid_assets, axis=1) + pillar_2 + total_p3a_current
-            nw_after_tax_before_expenses = current_nw_before_expenses - jurisdiction.latent_tax(
-                config, pillar_2, pillar_3a, current_age + 1, bracket_factors,
-                _unassessed_gains(liquid_assets, cost_basis, carried_taxable_gains, realized_gains_this_year)
-                if jurisdiction.taxes_capital_gains
-                else None,
+            current_nw_before_expenses, nw_after_tax_before_expenses = _after_tax_net_worth(
+                jurisdiction, config, liquid_assets, cost_basis, pillar_2, pillar_3a,
+                current_age + 1, bracket_factors, carried_taxable_gains, realized_gains_this_year,
             )
 
             inflation_adjusted_watermark = initial_net_worth_after_tax * inflation_factors
             is_below_watermark = nw_after_tax_before_expenses < inflation_adjusted_watermark
             history_below_watermark[year, :] = is_below_watermark
-            
-            if config.spending_strategy == "Vanguard Dynamic":
-                inf_step = inflation_factors / vanguard_prev_inflation
-                prior_exp_inflated = vanguard_prev_expenses * inf_step
-                
-                target_exp = config.vanguard_target_rate * np.maximum(0, current_nw_before_expenses)
-                floor_exp = prior_exp_inflated * (1.0 - config.vanguard_floor_pct)
-                ceiling_exp = prior_exp_inflated * (1.0 + config.vanguard_ceiling_pct)
-                
-                current_expenses = np.clip(target_exp, floor_exp, ceiling_exp)
-                
-                vanguard_prev_expenses = current_expenses.copy()
-                vanguard_prev_inflation = inflation_factors.copy()
-            elif config.spending_strategy == "Dynamic (Floor & Ceiling)":
-                base_exp = config.annual_base_expenses * inflation_factors
-                is_above_watermark = nw_after_tax_before_expenses > inflation_adjusted_watermark
-                
-                current_expenses = np.where(
-                    is_below_watermark,
-                    base_exp * config.dynamic_expense_floor_pct,
-                    np.where(
-                        is_above_watermark,
-                        base_exp * config.dynamic_expense_ceiling_pct,
-                        base_exp
-                    )
-                )
-            else: # "Static"
-                current_expenses = config.annual_base_expenses * inflation_factors
+
+            current_expenses, vanguard_prev_expenses, vanguard_prev_inflation = _compute_annual_expenses(
+                config,
+                current_nw_before_expenses,
+                nw_after_tax_before_expenses,
+                inflation_adjusted_watermark,
+                is_below_watermark,
+                inflation_factors,
+                vanguard_prev_expenses,
+                vanguard_prev_inflation,
+            )
                                             
             annual_ahv_received = np.where(
                 current_age >= STATE_PENSION_AGE,
@@ -795,63 +912,16 @@ def run_simulation(config: SimConfig, return_matrix: np.ndarray, inflation_matri
 
             annual_taxes = assess(taxable_gains_before_sale)
             if jurisdiction.taxes_capital_gains:
-                # The outflow sale realizes gains/losses that are taxed in the same year: solve
-                # h(S) = expenses + taxes(gains_so_far + gain(S)) - S = 0 by Illinois regula falsi.
-                gain_fraction, cash_spent_first, sale_cap = _outflow_sale_gain_profile(
-                    liquid_assets, cost_basis, cash_first, distributed_cash
+                annual_taxes = _solve_outflow_taxes(
+                    assess,
+                    annual_taxes,
+                    current_expenses,
+                    liquid_assets,
+                    cost_basis,
+                    cash_first,
+                    distributed_cash,
+                    taxable_gains_before_sale,
                 )
-                cap_gain = gain_fraction * np.maximum(0.0, sale_cap - cash_spent_first)
-                taxes_at_0 = annual_taxes.total
-                taxes_at_cap = assess(taxable_gains_before_sale + cap_gain).total
-                lo = np.maximum(0.0, current_expenses + np.minimum(taxes_at_0, taxes_at_cap))
-                hi = np.maximum(0.0, current_expenses + np.maximum(taxes_at_0, taxes_at_cap))
-                if not np.allclose(lo, hi, rtol=0.0, atol=1e-12):
-                    def _sale_residual(s: np.ndarray) -> np.ndarray:
-                        g = gain_fraction * np.maximum(0.0, np.minimum(s, sale_cap) - cash_spent_first)
-                        return current_expenses + assess(taxable_gains_before_sale + g).total - s
-
-                    f_lo = _sale_residual(lo)
-                    f_hi = _sale_residual(hi)
-                    # Collapse runs whose root already sits on an endpoint before iterating.
-                    lo_done = np.abs(f_lo) <= 1e-10
-                    hi_done = (~lo_done) & (np.abs(f_hi) <= 1e-10)
-                    hi = np.where(lo_done, lo, hi)
-                    lo = np.where(hi_done, hi, lo)
-                    f_hi = np.where(lo_done, f_lo, f_hi)
-                    f_lo = np.where(hi_done, f_hi, f_lo)
-                    side = np.zeros(num_runs, dtype=int)
-                    prev_probed = np.zeros(num_runs, dtype=bool)
-                    for _ in range(OUTFLOW_TAX_MAX_ITERS):
-                        if np.all(hi - lo <= 2.0 * np.spacing(np.maximum(1.0, np.abs(hi)))):
-                            break
-                        denom = f_lo - f_hi
-                        x = np.where(denom > 0.0, lo + f_lo * (hi - lo) / np.where(denom > 0.0, denom, 1.0), lo)
-                        snap_lo = (hi > lo) & (x <= lo)
-                        snap_hi = (hi > lo) & (x >= hi)
-                        snapped = snap_lo | snap_hi
-                        # On a first float snap, probe 1 ULP inside to collapse immediately if the
-                        # endpoint is already the nearest float64 root; bisect on a repeat snap.
-                        probe = np.where(snap_lo, np.nextafter(lo, hi), np.nextafter(hi, lo))
-                        x = np.where(
-                            snapped,
-                            np.where(prev_probed, 0.5 * (lo + hi), probe),
-                            np.clip(x, lo, hi),
-                        )
-                        prev_probed = snapped & (~prev_probed)
-                        fx = _sale_residual(x)
-                        converged = np.abs(fx) <= 1e-10
-                        pos = fx >= 0.0
-                        # Illinois safeguard: halve the stale endpoint's residual when the same side is hit twice.
-                        f_hi = np.where(pos & (side == 1), 0.5 * f_hi, f_hi)
-                        f_lo = np.where(~pos & (side == -1), 0.5 * f_lo, f_lo)
-                        side = np.where(pos, 1, -1)
-                        lo = np.where(converged | pos, x, lo)
-                        hi = np.where(converged | ~pos, x, hi)
-                        f_lo = np.where(converged | pos, fx, f_lo)
-                        f_hi = np.where(converged | ~pos, fx, f_hi)
-                    best_s = 0.5 * (lo + hi)
-                    best_gain = gain_fraction * np.maximum(0.0, np.minimum(best_s, sale_cap) - cash_spent_first)
-                    annual_taxes = assess(taxable_gains_before_sale + best_gain)
             # Pension lump-sum taxes were already deducted at source in month 0
             total_taxes = annual_taxes.total
             net_cash_flow = current_expenses + total_taxes # AHV already added to cash monthly
@@ -906,11 +976,9 @@ def run_simulation(config: SimConfig, return_matrix: np.ndarray, inflation_matri
             if config.rebalance_strategy in YEAR_END_REBALANCE_STRATEGIES:
                 do_rebalance_eoy[:] = True
             elif config.rebalance_strategy == 'Threshold':
-                current_total = post_sale_liquid[:, None]
-                current_total_safe = np.where(current_total > 0, current_total, 1.0)
-                current_weights = liquid_assets / current_total_safe
-                drift = np.max(np.abs(current_weights - current_target_weights), axis=1)
-                do_rebalance_eoy = (drift > config.rebalance_threshold)
+                do_rebalance_eoy = _threshold_rebalance_mask(
+                    liquid_assets, post_sale_liquid, current_target_weights, config.rebalance_threshold
+                )
 
             do_rebalance_eoy &= (post_sale_liquid > 0)
             if config.enable_smart_selling:
@@ -941,11 +1009,11 @@ def run_simulation(config: SimConfig, return_matrix: np.ndarray, inflation_matri
             history_taxes[year, :] = total_taxes + capital_withdrawal_tax_this_year
             for component, values in annual_taxes.components.items():
                 if component not in history_tax_components:
-                    history_tax_components[component] = np.zeros((duration_months // 12, num_runs))
+                    history_tax_components[component] = np.zeros((duration_years, num_runs))
                 history_tax_components[component][year, :] = values
             for detail, values in annual_taxes.details.items():
                 if detail not in history_tax_details:
-                    history_tax_details[detail] = np.zeros((duration_months // 12, num_runs))
+                    history_tax_details[detail] = np.zeros((duration_years, num_runs))
                 history_tax_details[detail][year, :] = values
             history_expenses[year, :] = current_expenses
             history_income_divs[year, :] = dividends

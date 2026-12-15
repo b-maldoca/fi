@@ -49,7 +49,7 @@ class SafeSpendingResult:
 
 def initial_net_worth(config: SimConfig) -> float:
     """Starting net worth: taxable liquid wealth plus Pillar 2 and all Pillar 3a balances."""
-    return config.initial_liquid_wealth + config.initial_pillar_2 + sum(config.initial_pillar_3a_accounts)
+    return config.initial_net_worth
 
 
 def config_with_expenses(config: SimConfig, expenses: float) -> SimConfig:

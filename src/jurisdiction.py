@@ -160,7 +160,7 @@ class Jurisdiction(Protocol):
         pillar_3a: list[np.ndarray],
         from_age: int,
         bracket_factors: np.ndarray,
-        unrealized_gains: np.ndarray | None = None,
+        unassessed_gains: np.ndarray | None = None,
     ) -> np.ndarray:
         """Tax still owed on current balances; subtracted for after-tax watermark comparisons."""
         ...
@@ -223,7 +223,30 @@ def year_0_tax_assessment(
     )
 
 
-class Switzerland:
+class _BaseJurisdiction:
+    """Shared defaults for jurisdictions without Day-1 or locked pension lump-sum vehicles."""
+
+    def day_1_pension_payout(self, config: SimConfig) -> tuple[float, float]:
+        return 0.0, 0.0
+
+    def year_0_liquid_wealth(self, config: SimConfig) -> float:
+        """Initial liquid wealth incl. Day-1 pension lump sums net of Capital Withdrawal Tax."""
+        gross, tax = self.day_1_pension_payout(config)
+        return config.initial_liquid_wealth + max(0.0, gross - tax)
+
+    def liquidate_pensions(
+        self,
+        config: SimConfig,
+        pillar_2: np.ndarray,
+        pillar_3a: list[np.ndarray],
+        current_age: int,
+        bracket_factors: np.ndarray,
+    ) -> PensionLiquidation:
+        num_runs = pillar_2.shape[0]
+        return PensionLiquidation(gross=np.zeros(num_runs), tax=np.zeros(num_runs))
+
+
+class Switzerland(_BaseJurisdiction):
     """Swiss Federal + Canton Zurich rules (2026 tariffs, see `tax_engine`)."""
 
     defaults = COUNTRY_DEFAULTS["CH"]
@@ -235,34 +258,15 @@ class Switzerland:
         """Swiss rule (Art. 39 Abs. 2 DBG, § 48 StG ZH): brackets follow the high-water mark of CPI."""
         return np.maximum(bracket_factors, indexed_cpi_level)
 
-    def year_0_liquid_wealth(self, config: SimConfig) -> float:
-        """
-        Computes Year 0 initial liquid wealth including any immediate Month 0 pension liquidations
-        (all Pillar 2 + Pillar 3a at age >= 65, or the first eligible Pillar 3a account at ages 60-64)
-        net of immediate Capital Withdrawal Tax.
-        """
-        gross, tax = self.day_1_pension_payout(config)
-        return config.initial_liquid_wealth + max(0.0, gross - tax)
-
     def day_1_pension_payout(self, config: SimConfig) -> tuple[float, float]:
-        total_pension_liq = 0.0
-
-        if config.start_age >= STATE_PENSION_AGE:
-            p2 = config.initial_pillar_2
-            p3a = sum(config.initial_pillar_3a_accounts) if config.initial_pillar_3a_accounts else 0.0
-            total_pension_liq = p2 + p3a
-        elif 60 <= config.start_age < STATE_PENSION_AGE and config.initial_pillar_3a_accounts:
-            for i, acc in enumerate(config.initial_pillar_3a_accounts):
-                if config.start_age >= 60 + i and acc > 0.0:
-                    total_pension_liq = acc
-                    break
-
-        if total_pension_liq <= 0.0:
-            return 0.0, 0.0
-        cap_tax = float(
-            calculate_capital_withdrawal_tax(total_pension_liq, config.cantonal_multiplier, config.municipal_multiplier)
+        liq = self.liquidate_pensions(
+            config,
+            np.array([config.initial_pillar_2], dtype=float),
+            [np.array([acc], dtype=float) for acc in config.initial_pillar_3a_accounts],
+            config.start_age,
+            np.ones(1),
         )
-        return float(total_pension_liq), cap_tax
+        return float(liq.gross[0]), float(liq.tax[0])
 
     def liquidate_pensions(
         self,
@@ -318,7 +322,7 @@ class Switzerland:
         pillar_3a: list[np.ndarray],
         from_age: int,
         bracket_factors: np.ndarray,
-        unrealized_gains: np.ndarray | None = None,
+        unassessed_gains: np.ndarray | None = None,
     ) -> np.ndarray:
         """Capital withdrawal tax still owed on the current pension balances, per run.
 
@@ -390,9 +394,10 @@ class Switzerland:
             calculate_wealth_tax, taxable_wealth, bracket_factors, config.cantonal_multiplier, config.municipal_multiplier
         )
 
-        ahv_mask = current_age < STATE_PENSION_AGE
-        ahv_contrib = np.zeros(num_runs)
-        ahv_contrib[ahv_mask] = indexed_tax(calculate_ahv_non_worker, taxable_wealth[ahv_mask], bracket_factors[ahv_mask])
+        if current_age < STATE_PENSION_AGE:
+            ahv_contrib = indexed_tax(calculate_ahv_non_worker, taxable_wealth, bracket_factors)
+        else:
+            ahv_contrib = np.zeros(num_runs)
 
         us_divs = np.zeros(num_runs) if us_dividends is None else np.maximum(0.0, us_dividends)
         withholding = config.us_dividend_withholding_rate * us_divs
@@ -425,7 +430,7 @@ class Switzerland:
         )
 
 
-class Austria:
+class Austria(_BaseJurisdiction):
     """Austrian rules (2026, see `tax_engine_at`): KESt with Regelbesteuerungsoption, pension
     taxation, mandatory § 16 ASVG health self-insurance; no wealth tax, no pension lump sums."""
 
@@ -457,24 +462,6 @@ class Austria:
         real_growth = (1.0 + config.health_insurance_real_growth) ** (age - config.start_age)
         return 12.0 * config.health_insurance_monthly * inflation_factors * real_growth
 
-    def year_0_liquid_wealth(self, config: SimConfig) -> float:
-        return config.initial_liquid_wealth
-
-    def day_1_pension_payout(self, config: SimConfig) -> tuple[float, float]:
-        return 0.0, 0.0
-
-    def liquidate_pensions(
-        self,
-        config: SimConfig,
-        pillar_2: np.ndarray,
-        pillar_3a: list[np.ndarray],
-        current_age: int,
-        bracket_factors: np.ndarray,
-    ) -> PensionLiquidation:
-        """No pension lump sums in the Austrian model (occupational pensions are out of scope)."""
-        num_runs = pillar_2.shape[0]
-        return PensionLiquidation(gross=np.zeros(num_runs), tax=np.zeros(num_runs))
-
     def latent_tax(
         self,
         config: SimConfig,
@@ -482,12 +469,12 @@ class Austria:
         pillar_3a: list[np.ndarray],
         from_age: int,
         bracket_factors: np.ndarray,
-        unrealized_gains: np.ndarray | None = None,
+        unassessed_gains: np.ndarray | None = None,
     ) -> np.ndarray:
         """KESt owed on full liquidation: 27.5% of net unassessed gains (already-realized + unrealized; losses offset)."""
-        if unrealized_gains is None:
+        if unassessed_gains is None:
             return np.zeros_like(pillar_2, dtype=float)
-        return KEST_RATE * np.maximum(0.0, unrealized_gains)
+        return KEST_RATE * np.maximum(0.0, unassessed_gains)
 
     def assess_annual_taxes(
         self,

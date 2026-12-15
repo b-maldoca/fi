@@ -113,17 +113,20 @@ def beginning_of_year_withdrawal_rate(history: dict) -> np.ndarray:
     return net_outflows / start_nw * 100.0
 
 
+def _first_true_year(mask: np.ndarray) -> np.ndarray:
+    """First 1-based row index where each column of boolean `(duration_years, num_runs)` `mask` is True, or NaN."""
+    ever = np.any(mask, axis=0)
+    first_idx = np.argmax(mask, axis=0)
+    return np.where(ever, first_idx + 1.0, np.nan)
+
+
 def first_depletion_year(wealth_history: np.ndarray) -> np.ndarray:
     """First 1-based simulation year in which each run's wealth drops to <= 0, or NaN if never.
 
     Expects `wealth_history` of shape `(duration_years, num_runs)` (e.g. `history['net_worth']`
     or `history['liquid_assets']`).
     """
-    w = np.asarray(wealth_history, dtype=float)
-    depleted = w <= 0.0
-    ever_depleted = np.any(depleted, axis=0)
-    first_idx = np.argmax(depleted, axis=0)
-    return np.where(ever_depleted, first_idx + 1.0, np.nan)
+    return _first_true_year(np.asarray(wealth_history, dtype=float) <= 0.0)
 
 
 def first_shortfall_year(
@@ -136,13 +139,7 @@ def first_shortfall_year(
 
     The target at year `t` is `(success_pct / 100) * initial_net_worth * PriceLevel_{t}`.
     """
-    nw = np.asarray(net_worth, dtype=float)
-    cum_inf = cumulative_inflation(inflation_matrix).T
-    target_trajectory = (success_pct / 100.0) * float(initial_net_worth) * cum_inf
-    is_shortfall = nw <= target_trajectory
-    ever_shortfall = np.any(is_shortfall, axis=0)
-    first_idx = np.argmax(is_shortfall, axis=0)
-    return np.where(ever_shortfall, first_idx + 1.0, np.nan)
+    return _first_true_year(_shortfall_matrix(net_worth, initial_net_worth, inflation_matrix, success_pct))
 
 
 def funded_outflows(history: dict) -> tuple[np.ndarray, np.ndarray]:
@@ -245,6 +242,19 @@ def compute_survival_curves(
     }
 
 
+def _summarize_timing(
+    mask: np.ndarray, years: np.ndarray, ages: np.ndarray
+) -> tuple[float | None, int | None, float | None, float | None]:
+    if not np.any(mask):
+        return None, None, None, None
+    return (
+        float(np.nanmin(ages)),
+        int(np.nanmin(years)),
+        float(np.nanmedian(ages)),
+        float(np.nanmedian(years)),
+    )
+
+
 def summarize_failure_timing(
     history: dict,
     inflation_matrix: np.ndarray,
@@ -273,27 +283,12 @@ def summarize_failure_timing(
     pre_65_liquid_mask = liquid_depleted_mask & (liquid_depletion_ages < 65)
     shortfall_mask = (~success_mask) & (~depleted_mask)
 
-    if np.any(depleted_mask):
-        earliest_age = float(np.nanmin(depletion_ages))
-        earliest_year = int(np.nanmin(depletion_years))
-        median_age = float(np.nanmedian(depletion_ages))
-        median_year = float(np.nanmedian(depletion_years))
-    else:
-        earliest_age = None
-        earliest_year = None
-        median_age = None
-        median_year = None
-
-    if np.any(ever_shortfall_mask):
-        earliest_sf_age = float(np.nanmin(shortfall_ages))
-        earliest_sf_year = int(np.nanmin(shortfall_years))
-        median_sf_age = float(np.nanmedian(shortfall_ages))
-        median_sf_year = float(np.nanmedian(shortfall_years))
-    else:
-        earliest_sf_age = None
-        earliest_sf_year = None
-        median_sf_age = None
-        median_sf_year = None
+    earliest_age, earliest_year, median_age, median_year = _summarize_timing(
+        depleted_mask, depletion_years, depletion_ages
+    )
+    earliest_sf_age, earliest_sf_year, median_sf_age, median_sf_year = _summarize_timing(
+        ever_shortfall_mask, shortfall_years, shortfall_ages
+    )
 
     return {
         "depletion_years": depletion_years,
@@ -407,6 +402,7 @@ def worst_path_order(
     history: dict,
     inflation_matrix: np.ndarray,
     success_pct: float,
+    outcomes: np.ndarray | None = None,
 ) -> np.ndarray:
     """Run indices ordered from worst to best by outcome severity.
 
@@ -419,7 +415,8 @@ def worst_path_order(
     """
     net_worth = np.asarray(history['net_worth'], dtype=float)
     initial_nw = float(history['initial_net_worth'])
-    outcomes = classify_path_outcomes(history, inflation_matrix, success_pct)
+    if outcomes is None:
+        outcomes = classify_path_outcomes(history, inflation_matrix, success_pct)
     group = np.select(
         [outcomes == OUTCOME_DEPLETED, outcomes == OUTCOME_FAILED, outcomes == OUTCOME_RECOVERED],
         [0, 1, 2],

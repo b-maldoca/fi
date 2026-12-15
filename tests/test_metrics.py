@@ -295,6 +295,7 @@ def test_classify_path_outcomes_and_worst_path_order():
     # Depleted by earliest depletion year, Failed by lowest final real NW,
     # Recovered by most years in shortfall, then Never breached.
     assert list(worst_path_order(history, inf, 50.0)) == [1, 0, 3, 2, 5, 4, 6]
+    assert list(worst_path_order(history, inf, 50.0, outcomes=outcomes)) == [1, 0, 3, 2, 5, 4, 6]
 
 
 def test_worst_path_order_respects_configurable_criterion():
