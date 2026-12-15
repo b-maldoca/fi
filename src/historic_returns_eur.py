@@ -4,42 +4,32 @@
 # (run scripts/fetch_source_data.py and scripts/fetch_source_data_at.py first)
 # ============================================================================
 #
-# EUR return series for the AUSTRIA jurisdiction (built 2026-12-15).
-# Same public API as src/historic_returns.py (CHF), with EUR names.
+# EUR historic return data for Austria (1922-2025). Runtime helpers
+# live in `src/historic_returns_common.py`.
 #
-# !!! SWISS DATA STANDS IN FOR AUSTRIA BEFORE 1958 (and for cash before 2000) !!!
-#   1922-1957: inflation = Swiss CPI (data/ch_inflation.csv); EUR Cash = Swiss
-#              savings rate (data/ch_cash_rate.csv); EUR/USD = relative-PPP-implied
-#              (Swiss vs US CPI), not a market rate. No Austrian data enters.
-#              See HISTORIC_YEAR_IS_SWISS_PROXY.
-#   1958-1999: EUR Cash = Swiss savings rate translated to EUR under relative
-#              PPP, (1 + r_CH) * (1 + pi_AT) / (1 + pi_CH) - 1, because no open Austrian retail
-#              savings-rate series exists before 2000. See HISTORIC_YEAR_CASH_IS_SWISS_PROXY.
-#   Austria's 1921-22 hyperinflation and 1945-47 currency reforms are therefore NOT in this history.
-#
-# 1. US Stocks / 2. Non-US Equities / 5. Gold -- the same USD sources as the CHF module
-#    (data/us_stocks.csv, data/jst_exus_usd.csv + data/ex_us_stocks.csv, data/gold_usd.csv),
-#    converted to EUR at index level with the composite EUR/USD rate below.
-#
-# 3. EUR/USD -- data/usd_eur.csv, month-end EUR per USD from 1957-12: BIS WS_XRU M.AT.EUR.E
-#    (Austrian schilling converted at the fixed 13.7603 ATS/EUR before 1999; identical to the
-#    ECB reference rate month-ends from 1999). Before that: PPP-implied, see above.
-#
-# 4. Inflation -- data/at_inflation.csv (Statistik Austria VPI 1958 from Dec 1959, BIS long CPI
-#    M.AT.628 chained on before that) from
-#    1958; Swiss CPI chained on at Dec 1957 before that. Only December values are used.
-#
-# 6. EUR Cash -- see above; 2000+ from data/at_cash_rate.csv (`retail_rate`): ECB MIR
-#    M.AT.B.L22.F.R.A.2250.EUR.N, Austrian household deposits with agreed maturity up to
-#    1 year (new business), annual mean of monthly observations.
-#
-# 7. Bitcoin -- SYNTHETIC (lognormal, 7% nominal / 50% vol default, correlated
-#    with US equities at default rho=0.50 via Gaussian copula on full-sample
-#    standardized monthly US equity log-returns).
-#
-# EUR conversion: Return_EUR = (1 + Return_USD) * (FX_end / FX_start) - 1
+# SWISS DATA STANDS IN FOR AUSTRIA BEFORE 1958 (and for cash before 2000):
+#   1922-1957: Swiss CPI, Swiss savings rate, PPP-implied EUR/USD (HISTORIC_YEAR_IS_SWISS_PROXY).
+#   1958-1999: Swiss savings rate PPP-translated to EUR (HISTORIC_YEAR_CASH_IS_SWISS_PROXY).
+#   1958+ FX/CPI: BIS WS_XRU EUR/USD, Statistik Austria VPI 1958 (BIS chained pre-Dec 1959).
+#   2000+ Cash: ECB MIR Austrian household deposits <= 1y (data/at_cash_rate.csv).
 
 import numpy as np
+
+from .historic_returns_common import (
+    ASSET_BITCOIN,
+    ASSET_CASH as ASSET_EUR_CASH,
+    ASSET_GOLD,
+    ASSET_NON_US_STOCKS,
+    ASSET_US_STOCKS,
+    BITCOIN_NOMINAL_MEAN,
+    BITCOIN_VOL,
+    DEFAULT_BTC_EQUITY_CORR,
+    FOREIGN_ASSET_COLS,
+    NUM_ASSETS,
+    POLITIS_WHITE_BLOCK_YEARS,
+    HistoricDataset,
+    compute_effective_sample_size,
+)
 
 HISTORIC_YEARS = np.array([
     1922, 1923, 1924, 1925, 1926, 1927, 1928, 1929, 1930, 1931, 1932, 1933,
@@ -55,7 +45,6 @@ HISTORIC_YEARS = np.array([
 
 # ---------------------------------------------------------------------------
 # MONTHLY series (length = len(HISTORIC_YEARS) * 12), January 1922 onward.
-# These are the primary data. The annual arrays below are derived from them.
 # ---------------------------------------------------------------------------
 
 # US equities, total return, EUR. Real month-end data throughout.
@@ -699,32 +688,6 @@ MONTHLY_GOLD_EUR = np.array([
     -0.00444282, -0.02958656, 0.02749003, 0.02059492, 0.10763816, 0.06564871, 0.04367483, 0.02585359,
 ])
 
-# True where that calendar year's ex-US months were expanded from an annual
-# figure rather than observed monthly. Useful for honest error bars.
-MONTHLY_EXUS_IS_SMOOTHED = np.array([
-    True, True, True, True, True, True, True, True, True, True, True, True,
-    True, True, True, True, True, True, True, True, True, True, True, True,
-    True, True, True, True, True, True, True, True, True, True, True, True,
-    True, True, True, True, True, True, True, True, True, True, True, True,
-    False, False, False, False, False, False, False, False, False, False, False, False,
-    False, False, False, False, False, False, False, False, False, False, False, False,
-    False, False, False, False, False, False, False, False, False, False, False, False,
-    False, False, False, False, False, False, False, False, False, False, False, False,
-    False, False, False, False, False, False, False, False,
-])
-
-MONTHLY_GOLD_IS_SMOOTHED = np.array([
-    True, True, True, True, True, True, True, True, True, True, True, True,
-    True, True, True, True, True, True, True, True, True, True, True, True,
-    True, True, True, True, True, True, True, True, True, True, True, True,
-    True, True, True, True, True, True, True, True, True, True, False, False,
-    False, False, False, False, False, False, False, False, False, False, False, False,
-    False, False, False, False, False, False, False, False, False, False, False, False,
-    False, False, False, False, False, False, False, False, False, False, False, False,
-    False, False, False, False, False, False, False, False, False, False, False, False,
-    False, False, False, False, False, False, False, False,
-])
-
 # ---------------------------------------------------------------------------
 # ANNUAL series, derived by compounding the monthly series above.
 # ---------------------------------------------------------------------------
@@ -793,22 +756,6 @@ HISTORIC_RETURNS_US_USD = np.array([
     -0.04384242, 0.31486371, 0.18398828, 0.28705370, -0.18110887, 0.26287660, 0.25019683, 0.17879972,
 ])
 
-HISTORIC_RETURNS_NON_US_USD = np.array([
-    0.28141307, 0.06861800, 0.09379296, 0.03950801, 0.31256995, 0.21077899, 0.20280098, -0.11624299,
-    -0.18803802, -0.25357301, -0.00729394, 0.52977208, 0.27981300, 0.11705002, 0.19419594, -0.07781199,
-    -0.06814598, 0.06148096, 0.14778805, 0.18180497, 0.12190397, 0.11249304, 0.06068096, -0.07164299,
-    -0.11666195, -0.09538200, -0.01379397, -0.02726803, 0.11017004, 0.31469705, 0.26087004, 0.25862303,
-    0.52370504, 0.12687296, 0.07058497, 0.03412700, 0.26330701, 0.48060700, 0.16944594, 0.08757994,
-    -0.07636995, 0.07453401, -0.02501696, 0.01763601, -0.01134597, 0.13206096, 0.22628293, 0.17813005,
-    -0.13411001, 0.33298687, 0.40364055, -0.10672732, -0.18528192, 0.32762539, 0.03551286, 0.17516994,
-    0.33098674, 0.10940810, 0.25440137, -0.02454134, -0.00258882, 0.24787130, 0.03468472, 0.51400286,
-    0.65840255, 0.24560148, 0.27802265, 0.11424678, -0.22813442, 0.12436980, -0.11933187, 0.32612923,
-    0.07641950, 0.11764832, 0.07195174, 0.02563888, 0.19106255, 0.28270838, -0.13157104, -0.21155415,
-    -0.15511048, 0.40011261, 0.20842101, 0.14955960, 0.26228676, 0.12917001, -0.43231377, 0.34386880,
-    0.09432660, -0.11783440, 0.17019044, 0.21572741, -0.03877826, -0.02601116, 0.03290484, 0.24812475,
-    -0.13637520, 0.23163757, 0.08090677, 0.13170146, -0.13823593, 0.18595879, 0.05258599, 0.32549600,
-])
-
 HISTORIC_RETURNS_GOLD_EUR = np.array([
     -0.10553957, 0.02371783, 0.01663193, -0.05780888, -0.02446553, 0.03011640, 0.01294060, -0.01010656,
     0.03327136, 0.02224850, 0.03446117, 0.51598339, 0.04644036, -0.01992846, 0.00087683, 0.01493142,
@@ -839,22 +786,6 @@ HISTORIC_AUSTRIAN_INFLATION = np.array([
     0.01841732, 0.01232114, 0.02905379, 0.01545212, 0.01371407, 0.03632320, 0.01323319, 0.01023650,
     0.02306080, 0.03142077, 0.02781457, 0.01868557, 0.00996205, 0.01002035, 0.01441637, 0.02154645,
     0.01914734, 0.01687950, 0.01198037, 0.04250464, 0.10165549, 0.05588674, 0.02046577, 0.03757492,
-])
-
-HISTORIC_USD_EUR_FX = np.array([
-    -0.10553952, 0.02371783, 0.01663188, -0.05780892, -0.02446551, 0.03011636, 0.01294060, -0.01010660,
-    0.03327140, 0.02224846, 0.03446112, -0.03046478, -0.03368705, -0.01992845, 0.00087681, 0.01493142,
-    0.02185621, 0.03725779, 0.11806554, 0.04848764, -0.00670252, -0.00099012, -0.00866152, -0.02902840,
-    -0.13178341, -0.03222211, -0.02356330, 0.00184744, -0.05482984, 0.00324005, -0.00749064, -0.01265814,
-    0.02407430, 0.00030200, -0.00772550, -0.00845518, -0.00403291, 0.00243347, 0.00092590, -0.00666315,
-    -0.00020617, 0.00004583, 0.00006287, 0.00043477, 0.00113650, -0.00097669, -0.00000426, -0.00077477,
-    0.00047695, -0.08399293, -0.02121380, -0.14165411, -0.14943844, 0.08975432, -0.09074461, -0.09529816,
-    -0.12446999, -0.06343836, 0.11825768, 0.13454154, 0.06055289, 0.14977626, 0.14924519, -0.21764632,
-    -0.21041310, -0.18480598, 0.12004684, -0.04516336, -0.11460596, 0.01366368, 0.06366049, 0.07366881,
-    -0.10648726, -0.07467938, 0.08378708, 0.15176406, -0.06324820, 0.16140696, 0.07963465, 0.05582628,
-    -0.15962552, -0.16967539, -0.07275634, 0.15461616, -0.10425247, -0.10535874, 0.05777107, -0.03394494,
-    0.07813241, 0.03269147, -0.01932699, -0.04328821, 0.13590195, 0.11518415, 0.03282429, -0.12107071,
-    0.04742271, 0.01922799, -0.08450775, 0.08343539, 0.06187962, -0.03475195, 0.06362593, -0.11583002,
 ])
 
 # SWISS-DATA STAND-INS (PRD §8.6.F). True where that calendar year's inflation
@@ -888,142 +819,30 @@ HISTORIC_YEAR_CASH_IS_SWISS_PROXY = np.array([
     False, False, False, False, False, False, False, False,
 ])
 
-# Backwards compatibility alias
-HISTORIC_RETURNS = HISTORIC_RETURNS_US_EUR
-
-# Asset column order used by every return matrix in this module.
-ASSET_US_STOCKS, ASSET_NON_US_STOCKS, ASSET_EUR_CASH, ASSET_GOLD, ASSET_BITCOIN = range(5)
-NUM_ASSETS = 5
-
-# Bitcoin: synthetic lognormal coupled to realized US equity log-returns.
-BITCOIN_NOMINAL_MEAN = 0.07
-BITCOIN_VOL = 0.50
-DEFAULT_BTC_EQUITY_CORR = 0.50
-
-# Politis-White (2004) optimal stationary bootstrap mean block length (years).
-POLITIS_WHITE_BLOCK_YEARS = 5
-
 # Historical real EUR appreciation beyond Relative Purchasing Power Parity
-# (1922-2025), DERIVED AT BUILD TIME from the composite EUR/USD and inflation series
+# (1922-2025), derived at build time from the composite EUR/USD and inflation series
 # and data/us_cpi.csv. USD/EUR drifted -0.95%/yr while the home-vs-US CPI
 # differential implied -0.38%/yr, leaving a -0.57%/yr excess
 # real FX drag on foreign-priced assets. Setting real_eur_appreciation=0.0 removes it.
 # The 1922-1957 segment is PPP-neutral by construction, so the whole residual
 # comes from the 1958-2025 market-rate segment.
 HISTORIC_REAL_EUR_APPRECIATION = 0.0057
-FOREIGN_ASSET_COLS = (ASSET_US_STOCKS, ASSET_NON_US_STOCKS, ASSET_GOLD)
 
-# Full-sample (1922-2025) monthly US equity log-return moments used to standardize
-# US shocks in the Bitcoin Gaussian copula without per-path sum-to-zero variance collapse
-# or look-ahead bias, while keeping unconditional E[z_us] == 0 (no secular drift leak).
-_US_LOG_RETURNS = np.log1p(MONTHLY_US_EUR)
-_US_LOG_MEAN = float(np.mean(_US_LOG_RETURNS))
-_US_LOG_STD = float(np.std(_US_LOG_RETURNS, ddof=1))
-
-
-def _generate_lognormal_monthly_returns(
-    rng: np.random.Generator,
-    ann_ret: float,
-    ann_vol: float,
-    shape: tuple | int,
-    us_monthly_slice: np.ndarray | None = None,
-    btc_equity_corr: float = 0.0,
-    ref_log_mean: float = _US_LOG_MEAN,
-    ref_log_std: float = _US_LOG_STD,
-) -> np.ndarray:
-    """Generates monthly returns using a lognormal model with Ito drift correction.
-
-    When us_monthly_slice and a non-zero btc_equity_corr are provided, couples the standard
-    normal shocks to full-sample-standardized monthly US equity log-returns with correlation
-    rho = btc_equity_corr, preserving Bitcoin's target multi-decade drift, volatility, and
-    horizon-level equity correlation without secular US drift leak or look-ahead bias.
-    """
-    if not np.isfinite(ann_ret) or ann_ret <= -1.0:
-        raise ValueError(f"ann_ret ({ann_ret}) must be greater than -1.0 and finite.")
-    if not np.isfinite(ann_vol) or ann_vol < 0.0:
-        raise ValueError(f"ann_vol ({ann_vol}) cannot be negative and must be finite.")
-    if not np.isfinite(btc_equity_corr) or not (-1.0 <= btc_equity_corr <= 1.0):
-        raise ValueError(f"btc_equity_corr ({btc_equity_corr}) must be between -1.0 and 1.0.")
-    drift = np.log(1.0 + ann_ret) - 0.5 * (ann_vol ** 2)
-    eps = rng.normal(0.0, 1.0, shape)
-    if us_monthly_slice is not None and abs(btc_equity_corr) > 1e-12:
-        us_log = np.log(np.maximum(1e-8, 1.0 + us_monthly_slice))
-        z_us = (us_log - ref_log_mean) / max(1e-12, float(ref_log_std))
-        z = btc_equity_corr * z_us + np.sqrt(max(0.0, 1.0 - btc_equity_corr ** 2)) * eps
-    else:
-        z = eps
-    log_ret = (drift / 12.0) + (ann_vol / np.sqrt(12.0)) * z
-    return np.exp(log_ret) - 1.0
+DATASET = HistoricDataset(
+    years=HISTORIC_YEARS,
+    monthly_us=MONTHLY_US_EUR,
+    monthly_non_us=MONTHLY_NON_US_EUR,
+    monthly_cash=MONTHLY_CASH_EUR,
+    monthly_gold=MONTHLY_GOLD_EUR,
+    inflation=HISTORIC_AUSTRIAN_INFLATION,
+    real_appreciation=HISTORIC_REAL_EUR_APPRECIATION,
+    ppp_param_name="real_eur_appreciation",
+)
 
 
-def _apply_fx_ppp_adjustment(
-    matrix: np.ndarray,
-    real_eur_appreciation: float | None
-) -> np.ndarray:
-    """Adjusts foreign-priced asset sleeves for target real EUR appreciation beyond PPP."""
-    if real_eur_appreciation is None:
-        return matrix
-    if not np.isfinite(real_eur_appreciation) or real_eur_appreciation >= 1.0:
-        raise ValueError(
-            f"real_eur_appreciation ({real_eur_appreciation}) must be finite and strictly less than 1.0."
-        )
-    ann_adj = (1.0 - real_eur_appreciation) / (1.0 - HISTORIC_REAL_EUR_APPRECIATION)
-    month_adj = ann_adj ** (1.0 / 12.0)
-    if np.isclose(month_adj, 1.0, atol=1e-12):
-        return matrix
-    for col in FOREIGN_ASSET_COLS:
-        matrix[:, :, col] = (1.0 + matrix[:, :, col]) * month_adj - 1.0
-    return matrix
-
-
-def ppp_adjusted_annual_returns(
-    annual_returns: np.ndarray,
-    real_eur_appreciation: float,
-) -> np.ndarray:
-    """Annual EUR returns of a foreign-priced sleeve under a target real EUR appreciation beyond PPP.
-
-    Annual counterpart of `_apply_fx_ppp_adjustment`: compounding the twelve adjusted monthly
-    returns of a year gives exactly `(1 + R) * (1 - target) / (1 - HISTORIC_REAL_EUR_APPRECIATION) - 1`.
-    Used to calibrate the Monte Carlo default means on the same FX assumption that the
-    Historic Backtesting and Bootstrapping engines run under. Annual log-return volatility
-    is invariant to this rescaling, so only the means move.
-    """
-    if not np.isfinite(real_eur_appreciation) or real_eur_appreciation >= 1.0:
-        raise ValueError(
-            f"real_eur_appreciation ({real_eur_appreciation}) must be finite and strictly less than 1.0."
-        )
-    ann_adj = (1.0 - real_eur_appreciation) / (1.0 - HISTORIC_REAL_EUR_APPRECIATION)
-    return (1.0 + np.asarray(annual_returns, dtype=float)) * ann_adj - 1.0
-
-
-def compute_effective_sample_size(
-    total_years: int,
-    duration_years: int,
-    success_rate_pct: float = 50.0,
-) -> dict[str, float]:
-    """Computes the Bartlett/Hansen-Hodrick effective sample size N_eff = T / D for
-    overlapping rolling historical cohorts, along with the 90% Wilson confidence interval
-    on the cohort success rate evaluated at N_eff.
-    """
-    if duration_years <= 0 or total_years <= 0:
-        raise ValueError("total_years and duration_years must be positive.")
-    if duration_years > total_years:
-        raise ValueError(f"duration_years ({duration_years}) cannot exceed total_years ({total_years}).")
-    n_cohorts = max(1, total_years - duration_years + 1)
-    n_eff = max(1.0, float(total_years) / float(duration_years))
-    p_hat = float(np.clip(success_rate_pct / 100.0, 0.0, 1.0))
-    z = 1.6448536269514722  # 90% two-sided Wilson score interval (z_0.95)
-    denom = 1.0 + (z ** 2) / n_eff
-    center = (p_hat + (z ** 2) / (2.0 * n_eff)) / denom
-    half_width = (z * np.sqrt((p_hat * (1.0 - p_hat)) / n_eff + (z ** 2) / (4.0 * (n_eff ** 2)))) / denom
-    ci_low_pct = float(np.clip((center - half_width) * 100.0, 0.0, 100.0))
-    ci_high_pct = float(np.clip((center + half_width) * 100.0, 0.0, 100.0))
-    return {
-        "n_cohorts": float(n_cohorts),
-        "n_eff": n_eff,
-        "ci_low_pct": ci_low_pct,
-        "ci_high_pct": ci_high_pct,
-    }
+def ppp_adjusted_annual_returns(annual_returns: np.ndarray, real_eur_appreciation: float) -> np.ndarray:
+    """Annual EUR returns of a foreign-priced sleeve under a target real EUR appreciation beyond PPP."""
+    return DATASET.ppp_adjusted_annual_returns(annual_returns, real_eur_appreciation)
 
 
 def get_historic_return_matrix(
@@ -1034,97 +853,20 @@ def get_historic_return_matrix(
     btc_mean: float = BITCOIN_NOMINAL_MEAN,
     btc_vol: float = BITCOIN_VOL,
 ) -> np.ndarray:
-    """
-    Returns a return matrix of shape (num_runs, duration_months, 5) for 5 asset classes:
-    0: US Stocks      (empirical S&P 500 total return in EUR, real monthly)
-    1: Non-US Stocks  (JST real-GDP-weighted ex-US before 1970, real monthly after)
-    2: EUR Cash       (Swiss savings rate to 1957, PPP-translated Swiss savings rate to 1999, ECB MIR AT after)
-    3: Gold           (LBMA in EUR; pegged before 1968)
-    4: Bitcoin        (synthetic lognormal, correlated with US Stocks at rho=btc_equity_corr)
-
-    Each run i replays the contiguous calendar window starting at HISTORIC_YEARS[i].
-    """
-    total_years = len(HISTORIC_YEARS)
-    if duration_years <= 0:
-        raise ValueError(f"Duration must be a positive integer, got {duration_years}.")
-    if duration_years > total_years:
-        raise ValueError(f"Duration {duration_years} exceeds available historic data ({total_years} years).")
-    if seed < 0:
-        raise ValueError(f"seed ({seed}) must be a non-negative integer.")
-    if not np.isfinite(btc_equity_corr) or not (-1.0 <= btc_equity_corr <= 1.0):
-        raise ValueError(f"btc_equity_corr ({btc_equity_corr}) must be between -1.0 and 1.0.")
-
-    num_runs = total_years - duration_years + 1
-    duration_months = duration_years * 12
-    matrix = np.zeros((num_runs, duration_months, NUM_ASSETS))
-
-    for i in range(num_runs):
-        a, b = i * 12, i * 12 + duration_months
-        us_slice = MONTHLY_US_EUR[a:b]
-        matrix[i, :, ASSET_US_STOCKS] = us_slice
-        matrix[i, :, ASSET_NON_US_STOCKS] = MONTHLY_NON_US_EUR[a:b]
-        matrix[i, :, ASSET_EUR_CASH] = MONTHLY_CASH_EUR[a:b]
-        matrix[i, :, ASSET_GOLD] = MONTHLY_GOLD_EUR[a:b]
-        rng = np.random.default_rng(np.random.SeedSequence([seed, 1, i]))
-        matrix[i, :, ASSET_BITCOIN] = _generate_lognormal_monthly_returns(
-            rng,
-            btc_mean,
-            btc_vol,
-            duration_months,
-            us_monthly_slice=us_slice,
-            btc_equity_corr=btc_equity_corr,
-        )
-
-    return _apply_fx_ppp_adjustment(matrix, real_eur_appreciation)
+    """Contiguous historical cohort return matrix of shape `(num_runs, duration_years * 12, 5)`."""
+    return DATASET.get_return_matrix(
+        duration_years,
+        seed=seed,
+        real_fx_appreciation=real_eur_appreciation,
+        btc_equity_corr=btc_equity_corr,
+        btc_mean=btc_mean,
+        btc_vol=btc_vol,
+    )
 
 
 def get_historic_inflation_matrix(duration_years: int) -> np.ndarray:
-    """
-    Returns an empirical inflation matrix of shape (num_runs, duration_years)
-    containing the contiguous Austrian inflation sequence for each historical cohort
-    (SWISS CPI for 1922-1957, Austrian CPI afterwards).
-    """
-    total_years = len(HISTORIC_AUSTRIAN_INFLATION)
-    if duration_years <= 0:
-        raise ValueError(f"Duration must be a positive integer, got {duration_years}.")
-    if duration_years > total_years:
-        raise ValueError(f"Duration {duration_years} exceeds available historic data ({total_years} years).")
-
-    num_runs = total_years - duration_years + 1
-    matrix = np.zeros((num_runs, duration_years))
-    for i in range(num_runs):
-        matrix[i, :] = HISTORIC_AUSTRIAN_INFLATION[i: i + duration_years]
-    return matrix
-
-
-def _sample_bootstrap_year_indices(
-    rng: np.random.Generator,
-    num_runs: int,
-    duration_years: int,
-    total_years: int,
-    block_size_years: int,
-    stationary: bool,
-) -> np.ndarray:
-    """Samples calendar-year indices (shape `(num_runs, duration_years)`) for block bootstrapping."""
-    if stationary:
-        p_new_block = 1.0 / float(block_size_years)
-        year_idx = np.zeros((num_runs, duration_years), dtype=int)
-        year_idx[:, 0] = rng.integers(0, total_years, size=num_runs)
-        if duration_years > 1:
-            random_starts = rng.integers(0, total_years, size=(num_runs, duration_years - 1))
-            jump_mask = rng.random(size=(num_runs, duration_years - 1)) < p_new_block
-            for t in range(1, duration_years):
-                year_idx[:, t] = np.where(
-                    jump_mask[:, t - 1],
-                    random_starts[:, t - 1],
-                    (year_idx[:, t - 1] + 1) % total_years,
-                )
-        return year_idx
-    num_blocks = int(np.ceil(duration_years / block_size_years))
-    max_start_idx = total_years - block_size_years
-    start_indices = rng.integers(0, max_start_idx + 1, size=(num_runs, num_blocks))
-    offsets = np.arange(block_size_years)
-    return (start_indices[:, :, None] + offsets[None, None, :]).reshape(num_runs, -1)[:, :duration_years]
+    """Contiguous historical cohort annual inflation matrix of shape `(num_runs, duration_years)`."""
+    return DATASET.get_inflation_matrix(duration_years)
 
 
 def generate_bootstrapped_data(
@@ -1134,107 +876,17 @@ def generate_bootstrapped_data(
     block_size_years: int = POLITIS_WHITE_BLOCK_YEARS,
     real_eur_appreciation: float | None = None,
     btc_equity_corr: float = DEFAULT_BTC_EQUITY_CORR,
-    stationary: bool = True,
     btc_mean: float = BITCOIN_NOMINAL_MEAN,
     btc_vol: float = BITCOIN_VOL,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """
-    Jointly generates a block-bootstrapped return matrix and inflation matrix.
-
-    By default (`stationary=True`), uses the Politis-Romano (1994) Stationary Bootstrap
-    with circular wrap-around and geometric block lengths of mean `block_size_years`
-    (Politis-White optimal block length = 5 years). Every historical year has exact
-    1/T stationary selection probability (eliminating endpoint under-sampling and
-    fixed 5-year seam artefacts). Setting `stationary=False` falls back to fixed
-    non-circular contiguous blocks of length `block_size_years`.
-
-    Returns:
-        (return_matrix, inflation_matrix)
-        return_matrix    shape (num_runs, duration_years * 12, 5)
-        inflation_matrix shape (num_runs, duration_years)
-    """
-    total_years = len(HISTORIC_YEARS)
-    if duration_years <= 0 or num_runs <= 0:
-        raise ValueError(f"num_runs ({num_runs}) and duration_years ({duration_years}) must be positive integers.")
-    if seed < 0:
-        raise ValueError(f"seed ({seed}) must be a non-negative integer.")
-    if block_size_years <= 0 or block_size_years > total_years:
-        raise ValueError(f"block_size_years ({block_size_years}) must be between 1 and {total_years}.")
-    if not np.isfinite(btc_equity_corr) or not (-1.0 <= btc_equity_corr <= 1.0):
-        raise ValueError(f"btc_equity_corr ({btc_equity_corr}) must be between -1.0 and 1.0.")
-
-    rng = np.random.default_rng(seed)
-    duration_months = duration_years * 12
-    return_matrix = np.zeros((num_runs, duration_months, NUM_ASSETS))
-    year_idx = _sample_bootstrap_year_indices(
-        rng, num_runs, duration_years, total_years, block_size_years, stationary
-    )
-
-    # Expand each sampled calendar year into its 12 real monthly observations.
-    month_idx = (year_idx[:, :, None] * 12 + np.arange(12)[None, None, :]
-                 ).reshape(num_runs, duration_months)
-
-    us_sampled = MONTHLY_US_EUR[month_idx]
-    return_matrix[:, :, ASSET_US_STOCKS] = us_sampled
-    return_matrix[:, :, ASSET_NON_US_STOCKS] = MONTHLY_NON_US_EUR[month_idx]
-    return_matrix[:, :, ASSET_EUR_CASH] = MONTHLY_CASH_EUR[month_idx]
-    return_matrix[:, :, ASSET_GOLD] = MONTHLY_GOLD_EUR[month_idx]
-    return_matrix[:, :, ASSET_BITCOIN] = _generate_lognormal_monthly_returns(
-        rng,
-        btc_mean,
-        btc_vol,
-        (num_runs, duration_months),
-        us_monthly_slice=us_sampled,
-        btc_equity_corr=btc_equity_corr,
-    )
-
-    _apply_fx_ppp_adjustment(return_matrix, real_eur_appreciation)
-    return return_matrix, HISTORIC_AUSTRIAN_INFLATION[year_idx]
-
-
-def generate_bootstrapped_returns(
-    num_runs: int,
-    duration_years: int,
-    seed: int = 42,
-    block_size_years: int = POLITIS_WHITE_BLOCK_YEARS,
-    real_eur_appreciation: float | None = None,
-    btc_equity_corr: float = DEFAULT_BTC_EQUITY_CORR,
-    stationary: bool = True,
-    btc_mean: float = BITCOIN_NOMINAL_MEAN,
-    btc_vol: float = BITCOIN_VOL,
-) -> np.ndarray:
-    """Return-matrix-only wrapper around generate_bootstrapped_data."""
-    ret_matrix, _ = generate_bootstrapped_data(
+    """Jointly generates Politis-Romano stationary-bootstrap return and inflation matrices."""
+    return DATASET.generate_bootstrapped_data(
         num_runs,
         duration_years,
         seed=seed,
         block_size_years=block_size_years,
-        real_eur_appreciation=real_eur_appreciation,
+        real_fx_appreciation=real_eur_appreciation,
         btc_equity_corr=btc_equity_corr,
-        stationary=stationary,
         btc_mean=btc_mean,
         btc_vol=btc_vol,
     )
-    return ret_matrix
-
-
-def generate_bootstrapped_inflation(
-    num_runs: int,
-    duration_years: int,
-    seed: int = 42,
-    block_size_years: int = POLITIS_WHITE_BLOCK_YEARS,
-    stationary: bool = True,
-) -> np.ndarray:
-    """Inflation-matrix-only wrapper sharing the exact block-sampling RNG path of generate_bootstrapped_data."""
-    total_years = len(HISTORIC_YEARS)
-    if duration_years <= 0 or num_runs <= 0:
-        raise ValueError(f"num_runs ({num_runs}) and duration_years ({duration_years}) must be positive integers.")
-    if seed < 0:
-        raise ValueError(f"seed ({seed}) must be a non-negative integer.")
-    if block_size_years <= 0 or block_size_years > total_years:
-        raise ValueError(f"block_size_years ({block_size_years}) must be between 1 and {total_years}.")
-    rng = np.random.default_rng(seed)
-    year_idx = _sample_bootstrap_year_indices(
-        rng, num_runs, duration_years, total_years, block_size_years, stationary
-    )
-    return HISTORIC_AUSTRIAN_INFLATION[year_idx]

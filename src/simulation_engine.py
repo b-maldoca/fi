@@ -5,7 +5,6 @@ from .jurisdiction import (
     STATE_PENSION_AGE,
     AnnualTaxes,
     get_jurisdiction,
-    indexed_tax,
     unsupported_country_message,
     year_0_tax_assessment,
 )
@@ -41,7 +40,6 @@ class SimConfig:
     
     # Spending Strategy: 'Static', 'Dynamic (Floor & Ceiling)', 'Vanguard Dynamic'
     spending_strategy: str = "Static"
-    enable_dynamic_expenses: bool = False
     dynamic_expense_floor_pct: float = 1.0
     dynamic_expense_ceiling_pct: float = 1.0
     
@@ -231,10 +229,6 @@ class SimConfig:
         if not np.isclose(total_alloc, 1.0, atol=0.0001):
             raise ValueError(f"Asset allocations must sum to exactly 1.0. Currently: {total_alloc:.4f}")
             
-        # Backwards compatibility for enable_dynamic_expenses flag
-        if self.enable_dynamic_expenses and self.spending_strategy == "Static":
-            self.spending_strategy = "Dynamic (Floor & Ceiling)"
-
         if self.spending_strategy not in VALID_SPENDING_STRATEGIES:
             raise ValueError(f"Invalid spending_strategy '{self.spending_strategy}'. Must be one of {sorted(VALID_SPENDING_STRATEGIES)}.")
 
@@ -264,11 +258,6 @@ class SimConfig:
             )
         if not isinstance(self.us_withholding_credit, (bool, np.bool_)):
             raise ValueError(f"us_withholding_credit ({self.us_withholding_credit!r}) must be a bool.")
-
-
-def _get_year_0_liquid_wealth(config: SimConfig) -> float:
-    """Year 0 liquid wealth incl. Day-1 pension lump sums net of tax (see `Jurisdiction.year_0_liquid_wealth`)."""
-    return get_jurisdiction(config.country).year_0_liquid_wealth(config)
 
 
 def _cash_tent_weights_for_year(
@@ -314,7 +303,7 @@ def estimate_year_0_tax_breakdown(config: SimConfig) -> AnnualTaxes:
     `taxable_income` (both countries) and, in CH, the DA-1 `foreign_tax_credit`. One-element arrays.
     """
     jurisdiction = get_jurisdiction(config.country)
-    init_wealth = _get_year_0_liquid_wealth(config)
+    init_wealth = jurisdiction.year_0_liquid_wealth(config)
     base_weights = np.array([
         config.alloc_us_stocks,
         config.alloc_non_us_stocks,
@@ -357,28 +346,13 @@ def get_target_weights(config: SimConfig, year: int) -> np.ndarray:
     if T <= 0 or year >= T:
         return base_weights
         
-    init_wealth = _get_year_0_liquid_wealth(config)
+    init_wealth = get_jurisdiction(config.country).year_0_liquid_wealth(config)
     if init_wealth <= 0:
         return base_weights
         
     est_taxes = estimate_year_0_taxes(config)
     annual_outflow = config.annual_base_expenses + est_taxes
     return _cash_tent_weights_for_year(base_weights, T, year, init_wealth, annual_outflow)
-
-
-# Backwards-compatible alias; the implementation lives in `jurisdiction.indexed_tax`.
-_indexed_tax = indexed_tax
-
-
-def _deferred_withdrawal_tax(
-    pillar_2: np.ndarray,
-    pillar_3a: list,
-    from_age: int,
-    bracket_factors: np.ndarray,
-    config: SimConfig,
-) -> np.ndarray:
-    """Tax still owed on the current pension balances, per run (see `Jurisdiction.latent_tax`)."""
-    return get_jurisdiction(config.country).latent_tax(config, pillar_2, pillar_3a, from_age, bracket_factors)
 
 
 # Asset sleeve indices of `liquid_assets` / `cost_basis`.

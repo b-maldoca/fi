@@ -3,16 +3,14 @@ import pytest
 
 from src.jurisdiction import (
     COUNTRY_DEFAULTS,
-    PLANNED_COUNTRIES,
     STATE_PENSION_AGE,
     SUPPORTED_COUNTRIES,
     Switzerland,
     get_jurisdiction,
-    indexed_tax,
+    year_0_tax_assessment,
 )
 from src.simulation_engine import (
     SimConfig,
-    _indexed_tax,
     estimate_year_0_taxes,
     run_simulation,
 )
@@ -49,7 +47,6 @@ def _config(**overrides) -> SimConfig:
 
 def test_country_defaults_and_registry():
     assert SUPPORTED_COUNTRIES == ("CH", "AT")
-    assert PLANNED_COUNTRIES == ()
     ch = COUNTRY_DEFAULTS["CH"]
     assert (ch.currency, ch.pension_payments_per_year, ch.bracket_indexation, ch.cash_rate) == ("CHF", 12, 1.0, 0.01)
     assert isinstance(get_jurisdiction("CH"), Switzerland)
@@ -74,10 +71,6 @@ def test_unknown_country_is_rejected():
     with pytest.raises(ValueError, match="Unsupported country 'XX'") as excinfo:
         _config(country="XX")
     assert "not implemented yet" not in str(excinfo.value)
-
-
-def test_indexed_tax_alias_is_kept_for_backwards_compatibility():
-    assert _indexed_tax is indexed_tax
 
 
 def test_switzerland_annual_taxes_match_tax_engine():
@@ -176,7 +169,7 @@ def test_switzerland_year_0_estimate_matches_public_estimate():
     ch = Switzerland()
     init_wealth = ch.year_0_liquid_wealth(cfg)
     assert init_wealth == cfg.initial_liquid_wealth  # no Day-1 pension payout before 60
-    assert ch.estimate_year_0_taxes_for_weights(cfg, init_wealth, weights) == estimate_year_0_taxes(cfg)
+    assert float(year_0_tax_assessment(ch, cfg, init_wealth, weights).total[0]) == estimate_year_0_taxes(cfg)
 
 
 def test_explicit_country_ch_matches_default():

@@ -11,9 +11,6 @@ from src.historic_returns import (
     get_historic_return_matrix,
     get_historic_inflation_matrix,
     generate_bootstrapped_data,
-    generate_bootstrapped_returns,
-    generate_bootstrapped_inflation,
-    HISTORIC_RETURNS,
     HISTORIC_SWISS_INFLATION,
     HISTORIC_YEARS
 )
@@ -26,7 +23,6 @@ def test_simulation_engine_basic_run():
         inflation_std=0.0,
         start_age=60,
         dividend_yield=0.0,
-        enable_dynamic_expenses=False,
         dynamic_expense_floor_pct=0.8,
         enable_smart_selling=False,
         initial_liquid_wealth=1050000.0,
@@ -63,7 +59,6 @@ def test_simulation_engine_pillar_2_liquidation():
         inflation_std=0.0,
         start_age=64, # Year 0: 64, Year 1: 65
         dividend_yield=0.0,
-        enable_dynamic_expenses=False,
         dynamic_expense_floor_pct=0.8,
         enable_smart_selling=False,
         initial_liquid_wealth=100000.0,
@@ -98,7 +93,6 @@ def test_simulation_engine_bankruptcy_outflow():
         inflation_std=0.0,
         start_age=40,
         dividend_yield=0.0,
-        enable_dynamic_expenses=False,
         dynamic_expense_floor_pct=0.8,
         enable_smart_selling=False,
         initial_liquid_wealth=0.0,
@@ -135,7 +129,6 @@ def test_simulation_engine_capital_withdrawal_timing():
         inflation_std=0.0,
         start_age=64, # Year 0: age 64, Year 1: age 65
         dividend_yield=0.0,
-        enable_dynamic_expenses=False,
         dynamic_expense_floor_pct=0.8,
         enable_smart_selling=False,
         initial_liquid_wealth=0.0,
@@ -175,7 +168,6 @@ def test_simulation_engine_int_casting():
         inflation_std=0.0,
         start_age=40,
         dividend_yield=0.0,
-        enable_dynamic_expenses=False,
         dynamic_expense_floor_pct=0.8,
         enable_smart_selling=False,
         initial_liquid_wealth=0, # Integer
@@ -208,7 +200,7 @@ def test_simulation_engine_dynamic_expenses():
         inflation_std=0.0,
         start_age=40,
         dividend_yield=0.0,
-        enable_dynamic_expenses=True,
+        spending_strategy="Dynamic (Floor & Ceiling)",
         dynamic_expense_floor_pct=0.8,
         enable_smart_selling=False,
         initial_liquid_wealth=100000.0,
@@ -242,7 +234,6 @@ def test_simulation_engine_smart_cash_buffer():
             inflation_std=0.0,
             start_age=40,
             dividend_yield=0.0,
-            enable_dynamic_expenses=False,
             dynamic_expense_floor_pct=1.0,
             enable_smart_selling=enabled,
             initial_liquid_wealth=100000.0,
@@ -287,7 +278,6 @@ def test_simulation_engine_negative_market_returns():
         inflation_std=0.0,
         start_age=40,
         dividend_yield=0.0,
-        enable_dynamic_expenses=False,
         dynamic_expense_floor_pct=1.0,
         enable_smart_selling=False,
         initial_liquid_wealth=100000.0,
@@ -350,7 +340,6 @@ def test_simulation_engine_staggered_3a_at_62():
         inflation_std=0.0,
         start_age=62,
         dividend_yield=0.0,
-        enable_dynamic_expenses=False,
         dynamic_expense_floor_pct=1.0,
         enable_smart_selling=False,
         initial_liquid_wealth=0.0,
@@ -386,7 +375,6 @@ def test_simulation_engine_invalid_allocation():
             inflation_std=0.0,
             start_age=40,
             dividend_yield=0.0,
-            enable_dynamic_expenses=False,
             dynamic_expense_floor_pct=1.0,
             enable_smart_selling=False,
             initial_liquid_wealth=100000.0,
@@ -439,7 +427,6 @@ def test_simulation_engine_smart_cash_buffer_stasis():
         inflation_std=0.0,
         start_age=40,
         dividend_yield=0.0,
-        enable_dynamic_expenses=False,
         dynamic_expense_floor_pct=1.0,
         enable_smart_selling=True,
         initial_liquid_wealth=100000.0,
@@ -482,7 +469,6 @@ def test_simulation_engine_smart_cash_buffer_stasis():
         inflation_std=0.0,
         start_age=40,
         dividend_yield=0.0,
-        enable_dynamic_expenses=False,
         dynamic_expense_floor_pct=1.0,
         enable_smart_selling=True,
         initial_liquid_wealth=100000.0,
@@ -527,7 +513,6 @@ def test_simulation_engine_quarterly_rebalancing():
         inflation_std=0.0,
         start_age=40,
         dividend_yield=0.0,
-        enable_dynamic_expenses=False,
         dynamic_expense_floor_pct=1.0,
         initial_liquid_wealth=100000.0,
         initial_pillar_2=0.0,
@@ -569,7 +554,6 @@ def test_simulation_engine_withdrawal_rate():
         inflation_std=0.0,
         start_age=40,
         dividend_yield=0.0,
-        enable_dynamic_expenses=False,
         dynamic_expense_floor_pct=1.0,
         initial_liquid_wealth=1000000.0, # 1M
         initial_pillar_2=0.0,
@@ -623,7 +607,7 @@ def test_simulation_engine_below_watermark_tracking():
         inflation_std=0.0,
         start_age=40,
         dividend_yield=0.0,
-        enable_dynamic_expenses=True,
+        spending_strategy="Dynamic (Floor & Ceiling)",
         dynamic_expense_floor_pct=0.5,
         initial_liquid_wealth=1000000.0, # 1M
         initial_pillar_2=0.0,
@@ -669,7 +653,6 @@ def test_simulation_engine_threshold_rebalancing():
         inflation_std=0.0,
         start_age=40,
         dividend_yield=0.0,
-        enable_dynamic_expenses=False,
         dynamic_expense_floor_pct=1.0,
         enable_smart_selling=False,
         initial_liquid_wealth=100000.0,
@@ -717,7 +700,6 @@ def test_simulation_engine_threshold_rebalancing_no_trigger():
         inflation_std=0.0,
         start_age=40,
         dividend_yield=0.0,
-        enable_dynamic_expenses=False,
         dynamic_expense_floor_pct=1.0,
         enable_smart_selling=False,
         initial_liquid_wealth=100000.0,
@@ -770,7 +752,6 @@ def test_simulation_engine_ahv_pre_65_inflation():
         inflation_std=0.0,
         start_age=63,
         dividend_yield=0.0,
-        enable_dynamic_expenses=False,
         dynamic_expense_floor_pct=1.0,
         enable_smart_selling=False,
         initial_liquid_wealth=0.001,
@@ -819,7 +800,6 @@ def test_get_target_weights_cash_tent():
         inflation_std=0.0,
         start_age=65,
         dividend_yield=0.0,
-        enable_dynamic_expenses=False,
         dynamic_expense_floor_pct=1.0,
         enable_smart_selling=False,
         initial_liquid_wealth=1_000_000.0,
@@ -872,7 +852,6 @@ def test_simulation_engine_cash_tent_glidepath():
         inflation_std=0.0,
         start_age=65,
         dividend_yield=0.0,
-        enable_dynamic_expenses=False,
         dynamic_expense_floor_pct=1.0,
         enable_smart_selling=False,
         initial_liquid_wealth=100_000.0,
@@ -945,7 +924,6 @@ def test_estimate_year_0_taxes_includes_taxes():
         inflation_std=0.0,
         start_age=50, # under 65 -> AHV non-worker tax applicable
         dividend_yield=0.02,
-        enable_dynamic_expenses=False,
         dynamic_expense_floor_pct=1.0,
         enable_smart_selling=False,
         initial_liquid_wealth=1_000_000.0,
@@ -1157,7 +1135,7 @@ def test_historic_returns_matrix_valid():
     from src.historic_returns import MONTHLY_CASH_CHF
     # 50-year duration
     matrix = get_historic_return_matrix(50)
-    expected_runs = len(HISTORIC_RETURNS) - 50 + 1
+    expected_runs = len(HISTORIC_YEARS) - 50 + 1
     assert matrix.shape == (expected_runs, 50 * 12, 5)
     # Check that cash return matches empirical Swiss retail cash rate series (floored at 0%)
     assert np.allclose(matrix[0, :, 2], MONTHLY_CASH_CHF[: 50 * 12])
@@ -1171,7 +1149,7 @@ def test_historic_returns_matrix_invalid():
     with pytest.raises(ValueError, match="Duration must be a positive integer"):
         get_historic_return_matrix(-5)
     with pytest.raises(ValueError, match="exceeds available historic data"):
-        get_historic_return_matrix(len(HISTORIC_RETURNS) + 10)
+        get_historic_return_matrix(len(HISTORIC_YEARS) + 10)
 
 
 def test_sim_config_validation_invalid_runs_or_duration():
@@ -1247,7 +1225,7 @@ def test_vanguard_spending_depleted_portfolio_floor():
 
 def test_generate_bootstrapped_returns_shape_and_values():
     from src.historic_returns import MONTHLY_CASH_CHF
-    matrix = generate_bootstrapped_returns(num_runs=50, duration_years=30, seed=123)
+    matrix, inf_matrix = generate_bootstrapped_data(num_runs=50, duration_years=30, seed=123)
     assert matrix.shape == (50, 360, 5)
     assert not np.isnan(matrix).any()
     # Check cash return is drawn from empirical Swiss retail rates (non-negative and bounded by historical max)
@@ -1256,9 +1234,8 @@ def test_generate_bootstrapped_returns_shape_and_values():
     # Check US and Non-US equities have valid return ranges
     assert np.all(matrix[:, :, 0] > -1.0)
     assert np.all(matrix[:, :, 1] > -1.0)
-    
+
     # Check empirical inflation bootstrapping
-    inf_matrix = generate_bootstrapped_inflation(num_runs=50, duration_years=30, seed=123)
     assert inf_matrix.shape == (50, 30)
     assert not np.isnan(inf_matrix).any()
     assert np.all(inf_matrix > -0.5)
@@ -1272,17 +1249,18 @@ def test_historic_inflation_matrix_valid():
 
 
 def test_generate_bootstrapped_returns_reproducibility():
-    m1 = generate_bootstrapped_returns(num_runs=20, duration_years=10, seed=42)
-    m2 = generate_bootstrapped_returns(num_runs=20, duration_years=10, seed=42)
+    m1, i1 = generate_bootstrapped_data(num_runs=20, duration_years=10, seed=42)
+    m2, i2 = generate_bootstrapped_data(num_runs=20, duration_years=10, seed=42)
     assert np.array_equal(m1, m2)
+    assert np.array_equal(i1, i2)
 
 
 def test_generate_bootstrapped_returns_invalid_inputs():
     import pytest
     with pytest.raises(ValueError, match="must be positive integers"):
-        generate_bootstrapped_returns(num_runs=0, duration_years=10)
+        generate_bootstrapped_data(num_runs=0, duration_years=10)
     with pytest.raises(ValueError, match="must be positive integers"):
-        generate_bootstrapped_returns(num_runs=10, duration_years=-2)
+        generate_bootstrapped_data(num_runs=10, duration_years=-2)
 
 
 def test_bootstrapping_simulation_integration():
@@ -1307,9 +1285,8 @@ def test_bootstrapping_simulation_integration():
         cantonal_multiplier=1.0,
         municipal_multiplier=1.19
     )
-    
-    boot_return_matrix = generate_bootstrapped_returns(config.num_runs, config.duration_years, seed=42)
-    inflation_matrix = generate_bootstrapped_inflation(config.num_runs, config.duration_years, seed=42)
+
+    boot_return_matrix, inflation_matrix = generate_bootstrapped_data(config.num_runs, config.duration_years, seed=42)
     
     history = run_simulation(config, boot_return_matrix, inflation_matrix)
     
@@ -1520,12 +1497,6 @@ def test_generate_bootstrapped_data_joint_alignment():
     assert inf_matrix.shape == (50, 20)
     assert not np.isnan(ret_matrix).any()
     assert not np.isnan(inf_matrix).any()
-    
-    # Check consistency with individual wrappers
-    ret_ind = generate_bootstrapped_returns(num_runs, duration_years, seed=123)
-    inf_ind = generate_bootstrapped_inflation(num_runs, duration_years, seed=123)
-    assert np.array_equal(ret_matrix, ret_ind)
-    assert np.array_equal(inf_matrix, inf_ind)
 
 
 def test_sim_config_validation_extended_negative_inputs():
@@ -1695,7 +1666,8 @@ def test_historic_lognormal_params_validation():
 
 
 def test_year_0_liquid_wealth_and_taxes_at_age_60_to_64():
-    from src.simulation_engine import _get_year_0_liquid_wealth, estimate_year_0_taxes, get_target_weights
+    from src.jurisdiction import Switzerland
+    from src.simulation_engine import estimate_year_0_taxes, get_target_weights
     from src.tax_engine import calculate_capital_withdrawal_tax
 
     # At start_age=62, the first eligible Pillar 3a account (60 + 0 <= 62) is liquidated in Year 0 Month 0
@@ -1747,7 +1719,7 @@ def test_year_0_liquid_wealth_and_taxes_at_age_60_to_64():
     )
 
     cap_tax_50k = float(calculate_capital_withdrawal_tax(50_000.0, 0.95, 1.19))
-    assert np.isclose(_get_year_0_liquid_wealth(config_with_3a), 500_000.0 + 50_000.0 - cap_tax_50k)
+    assert np.isclose(Switzerland().year_0_liquid_wealth(config_with_3a), 500_000.0 + 50_000.0 - cap_tax_50k)
 
     tax_with_3a = estimate_year_0_taxes(config_with_3a)
     tax_no_3a = estimate_year_0_taxes(config_no_3a)
@@ -1891,73 +1863,35 @@ def test_vanguard_dynamic_net_target_rate_no_tax_double_counting():
     assert np.isclose(history['taxes_paid'][0, 0], est_tax, rtol=1e-3)
 
 
-def test_bootstrapping_five_year_contiguous_blocks():
+def test_bootstrapping_joint_year_alignment_and_block_size_validation():
     import pytest
     from src.historic_returns import (
         HISTORIC_RETURNS_NON_US_CHF,
         HISTORIC_RETURNS_US_CHF,
         HISTORIC_SWISS_INFLATION,
         generate_bootstrapped_data,
-        generate_bootstrapped_inflation,
-        generate_bootstrapped_returns,
     )
 
     num_runs = 25
-    duration_years = 12  # Non-multiple of 5 (2 full 5-year blocks + 2 years from a 3rd block)
-    ret_matrix, inf_matrix = generate_bootstrapped_data(
-        num_runs=num_runs, duration_years=duration_years, seed=42, stationary=False
-    )
+    duration_years = 12
+    ret_matrix, inf_matrix = generate_bootstrapped_data(num_runs=num_runs, duration_years=duration_years, seed=42)
 
     assert ret_matrix.shape == (num_runs, duration_years * 12, 5)
     assert inf_matrix.shape == (num_runs, duration_years)
 
-    # Reconstruct annual returns by compounding each year's 12 REAL monthly returns.
-    def _to_annual(monthly_col):
-        reshaped = monthly_col.reshape(num_runs, duration_years, 12)
-        return np.prod(1.0 + reshaped, axis=2) - 1.0
+    sampled_us_annual = np.prod(1.0 + ret_matrix[:, :, 0].reshape(num_runs, duration_years, 12), axis=2) - 1.0
+    sampled_non_us_annual = np.prod(1.0 + ret_matrix[:, :, 1].reshape(num_runs, duration_years, 12), axis=2) - 1.0
 
-    sampled_us_annual = _to_annual(ret_matrix[:, :, 0])
-    sampled_non_us_annual = _to_annual(ret_matrix[:, :, 1])
-
-    # For every run, each 5-year block (years 0..4 and years 5..9) must match an exact contiguous 5-year slice
-    # in HISTORIC_RETURNS_US_CHF, HISTORIC_RETURNS_NON_US_CHF, and HISTORIC_SWISS_INFLATION
+    # Every sampled (US, Non-US, inflation) triple must come from the same historical calendar year.
     total_years = len(HISTORIC_RETURNS_US_CHF)
     for r in range(num_runs):
-        for block_start in (0, 5):
-            us_block = sampled_us_annual[r, block_start : block_start + 5]
-            non_us_block = sampled_non_us_annual[r, block_start : block_start + 5]
-            inf_block = inf_matrix[r, block_start : block_start + 5]
-
-            matched = False
-            for h_idx in range(total_years - 5 + 1):
-                if (
-                    np.allclose(us_block, HISTORIC_RETURNS_US_CHF[h_idx : h_idx + 5], atol=1e-6)
-                    and np.allclose(non_us_block, HISTORIC_RETURNS_NON_US_CHF[h_idx : h_idx + 5], atol=1e-6)
-                    and np.allclose(inf_block, HISTORIC_SWISS_INFLATION[h_idx : h_idx + 5], atol=1e-6)
-                ):
-                    matched = True
-                    break
-            assert matched, f"Run {r} block starting at year {block_start} is not a contiguous 5-year historical slice"
-
-        # Also verify the trailing 2-year partial block (years 10..11) is a contiguous 2-year slice
-        us_tail = sampled_us_annual[r, 10:12]
-        inf_tail = inf_matrix[r, 10:12]
-        tail_matched = any(
-            np.allclose(us_tail, HISTORIC_RETURNS_US_CHF[h_idx : h_idx + 2], atol=1e-6)
-            and np.allclose(inf_tail, HISTORIC_SWISS_INFLATION[h_idx : h_idx + 2], atol=1e-6)
-            for h_idx in range(total_years - 5 + 1)
-        )
-        assert tail_matched
-
-    # Wrapper consistency with explicit block_size_years
-    assert np.array_equal(
-        ret_matrix,
-        generate_bootstrapped_returns(num_runs, duration_years, seed=42, block_size_years=5, stationary=False),
-    )
-    assert np.array_equal(
-        inf_matrix,
-        generate_bootstrapped_inflation(num_runs, duration_years, seed=42, block_size_years=5, stationary=False),
-    )
+        for y in range(duration_years):
+            matches = (
+                np.isclose(HISTORIC_RETURNS_US_CHF, sampled_us_annual[r, y], atol=1e-6)
+                & np.isclose(HISTORIC_RETURNS_NON_US_CHF, sampled_non_us_annual[r, y], atol=1e-6)
+                & np.isclose(HISTORIC_SWISS_INFLATION, inf_matrix[r, y], atol=1e-6)
+            )
+            assert np.any(matches), f"Run {r} year {y} did not match any joint historical year"
 
     # Validation for invalid block_size_years
     with pytest.raises(ValueError, match="block_size_years"):
@@ -2246,11 +2180,11 @@ def test_stationary_bootstrap_politis_romano_and_effective_sample_size():
     # At N_eff = 2.6, a 90% sample rate has a wide 90% Wilson CI (~41% to ~99%)
     assert stats["ci_high_pct"] - stats["ci_low_pct"] > 40.0
 
-    # Verify Politis-Romano stationary bootstrap (default stationary=True) supports circular wrap-around
+    # Verify Politis-Romano stationary bootstrap supports circular wrap-around
     # by checking that year 2025 (last historical index) is followed by year 1922 (index 0) whenever a block continues
     total_years = len(HISTORIC_RETURNS_US_CHF)
     ret_mat, inf_mat = generate_bootstrapped_data(
-        num_runs=200, duration_years=20, seed=42, block_size_years=5, stationary=True
+        num_runs=200, duration_years=20, seed=42, block_size_years=5
     )
     assert ret_mat.shape == (200, 240, 5)
     assert inf_mat.shape == (200, 20)
@@ -2347,7 +2281,8 @@ def test_bitcoin_defaults_and_custom_params_across_engines():
 
 
 def test_gaussian_copula_full_sample_standardization_preserves_long_horizon_moments():
-    from src.historic_returns import _generate_lognormal_monthly_returns, generate_bootstrapped_data
+    from src.historic_returns import generate_bootstrapped_data
+    from src.historic_returns_common import _generate_lognormal_monthly_returns
 
     rng1 = np.random.default_rng(999)
     rng2 = np.random.default_rng(999)
@@ -2510,9 +2445,10 @@ def test_target_weights_computed_once_per_year(monkeypatch):
 
 def test_deferred_withdrawal_tax_mirrors_liquidation_schedule():
     import pytest
-    from src.simulation_engine import _deferred_withdrawal_tax
+    from src.jurisdiction import Switzerland
     from src.tax_engine import calculate_capital_withdrawal_tax as cwt
 
+    ch = Switzerland()
     cfg = SimConfig(num_runs=1, duration_years=1, inflation_mean=0.0, inflation_std=0.0, start_age=40,
                     dividend_yield=0.0, annual_base_expenses=1.0, alloc_us_stocks=1.0)
     p2 = np.array([450_000.0])
@@ -2521,19 +2457,19 @@ def test_deferred_withdrawal_tax_mirrors_liquidation_schedule():
     tax = lambda x: float(cwt(x, cfg.cantonal_multiplier, cfg.municipal_multiplier))  # noqa: E731
 
     # From 40: one 3a account per year at 60..64, Pillar 2 alone at 65.
-    got = _deferred_withdrawal_tax(p2, p3a, 40, ones, cfg)[0]
+    got = ch.latent_tax(cfg, p2, p3a, 40, ones)[0]
     assert got == pytest.approx(5 * tax(20_000) + tax(450_000))
     # From 63: accounts 0 and 1 at 63/64, the remaining three are bunched with Pillar 2 at 65.
-    got = _deferred_withdrawal_tax(p2, p3a, 63, ones, cfg)[0]
+    got = ch.latent_tax(cfg, p2, p3a, 63, ones)[0]
     assert got == pytest.approx(2 * tax(20_000) + tax(450_000 + 3 * 20_000))
     # From 65: everything in one event (progressive => more than taxing separately).
-    got = _deferred_withdrawal_tax(p2, p3a, 65, ones, cfg)[0]
+    got = ch.latent_tax(cfg, p2, p3a, 65, ones)[0]
     assert got == pytest.approx(tax(550_000))
     # Indexation: doubling brackets and balances doubles the tax (homogeneity).
-    got2 = _deferred_withdrawal_tax(2 * p2, [2 * a for a in p3a], 65, 2 * ones, cfg)[0]
+    got2 = ch.latent_tax(cfg, 2 * p2, [2 * a for a in p3a], 65, 2 * ones)[0]
     assert got2 == pytest.approx(2 * got)
     # Empty pensions owe nothing.
-    assert _deferred_withdrawal_tax(np.zeros(1), [np.zeros(1)], 50, ones, cfg)[0] == 0.0
+    assert ch.latent_tax(cfg, np.zeros(1), [np.zeros(1)], 50, ones)[0] == 0.0
 
 
 def test_watermark_is_net_of_capital_withdrawal_tax():
@@ -2825,38 +2761,35 @@ def test_sim_config_strict_type_and_finite_validation():
 
 def test_package_exports_and_generated_historic_returns_in_sync():
     import os
-    import re
     import subprocess
     import sys
     import tempfile
 
     import src
 
-    for sym in (
-        "historic_lognormal_params",
-        "MONTHLY_US_CHF",
-        "MONTHLY_NON_US_CHF",
-        "MONTHLY_GOLD_CHF",
-        "MONTHLY_CASH_CHF",
-        "Austria",
-        "KEST_RATE",
-        "HEALTH_SELF_INSURANCE_MONTHLY",
-        "calculate_annual_taxes_at",
-        "calculate_income_tax_at",
-        "annual_effective_tax_rate",
-        "annual_income_tax_rate",
-    ):
-        assert sym in src.__all__
-        assert hasattr(src, sym)
+    assert src.__all__
+    for sym in src.__all__:
+        assert hasattr(src, sym), sym
+    for required in ("SimConfig", "run_simulation", "estimate_year_0_taxes", "find_highest_safe_spending", "get_jurisdiction"):
+        assert required in src.__all__
 
     repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     script_path = os.path.join(repo_root, "scripts", "build_historic_returns.py")
 
-    # Check build_historic_returns.py reproduces both generated modules modulo the date stamp.
+    # Importing the build script must have no side effect (main() guard).
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_build_historic_returns_check", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert callable(mod.build)
+
+    # Check build_historic_returns.py reproduces both generated modules byte-for-byte.
     # `--output` keeps the check from ever touching the committed files.
     for currency, module in (("CHF", "historic_returns.py"), ("EUR", "historic_returns_eur.py")):
         with open(os.path.join(repo_root, "src", module), encoding="utf-8") as f:
-            committed = re.sub(r"built \d{4}-\d{2}-\d{2}", "built DATE", f.read())
+            committed = f.read()
         with tempfile.TemporaryDirectory() as tmpdir:
             out_file = os.path.join(tmpdir, module)
             subprocess.run(
@@ -2865,7 +2798,7 @@ def test_package_exports_and_generated_historic_returns_in_sync():
                 stdout=subprocess.DEVNULL,
             )
             with open(out_file, encoding="utf-8") as f:
-                fresh = re.sub(r"built \d{4}-\d{2}-\d{2}", "built DATE", f.read())
+                fresh = f.read()
         assert fresh == committed, f"src/{module} is out of sync with scripts/build_historic_returns.py"
 
 

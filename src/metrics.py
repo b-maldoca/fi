@@ -216,24 +216,6 @@ def lifetime_real_totals(values: np.ndarray, inflation_matrix: np.ndarray) -> np
     return np.sum(np.asarray(values, dtype=float) / cumulative_inflation(inflation_matrix).T, axis=0)
 
 
-def min_real_spending_pct(
-    history: dict,
-    inflation_matrix: np.ndarray,
-    annual_base_expenses: float,
-) -> np.ndarray:
-    """Minimum annual real living expenses actually paid per run, as % of `annual_base_expenses`.
-
-    Uses funded expenses (see `funded_outflows`), so a depleted run reports the spending it could
-    really afford rather than its unpaid target.
-    """
-    expenses, _ = funded_outflows(history)
-    num_runs = expenses.shape[1]
-    if annual_base_expenses <= 0.0:
-        return np.full(num_runs, 100.0)
-    real_expenses = expenses / cumulative_inflation(inflation_matrix).T
-    return (np.min(real_expenses, axis=0) / float(annual_base_expenses)) * 100.0
-
-
 def compute_survival_curves(
     history: dict,
     inflation_matrix: np.ndarray,
@@ -315,16 +297,9 @@ def summarize_failure_timing(
 
     return {
         "depletion_years": depletion_years,
-        "depletion_ages": depletion_ages,
         "liquid_depletion_years": liquid_depletion_years,
-        "liquid_depletion_ages": liquid_depletion_ages,
         "shortfall_years": shortfall_years,
-        "shortfall_ages": shortfall_ages,
-        "depleted_mask": depleted_mask,
-        "shortfall_mask": shortfall_mask,
-        "ever_shortfall_mask": ever_shortfall_mask,
         "depletion_rate_pct": float(np.mean(depleted_mask) * 100.0),
-        "liquid_depletion_rate_pct": float(np.mean(liquid_depleted_mask) * 100.0),
         "pre_65_depletion_rate_pct": float(np.mean(pre_65_liquid_mask) * 100.0),
         "shortfall_rate_pct": float(np.mean(shortfall_mask) * 100.0),
         "shortfall_occurrence_rate_pct": float(np.mean(ever_shortfall_mask) * 100.0),

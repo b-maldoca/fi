@@ -65,8 +65,6 @@ SPECIAL_PAYMENT_BRACKETS = [
     (50_000, 0.3575),
 ]
 SPECIAL_PAYMENT_TARIFF_FROM = 83_333.33
-SPECIAL_PAYMENT_ALLOWANCE = 620.0       # tax-free first band (kept for reference)
-SPECIAL_PAYMENT_RATE = 0.06             # rate of the second band
 SPECIAL_PAYMENT_FREIGRENZE = 2_615.0    # 2026: no tax on sonstige Bezuege if the Jahressechstel <= this
 PENSIONER_CREDIT = 1_020.0              # Pensionistenabsetzbetrag 2026
 PENSIONER_CREDIT_FULL_UP_TO = 21_614.0

@@ -59,36 +59,33 @@ from src.tax_engine import (
 )
 from src.tax_engine_at import HEALTH_SELF_INSURANCE_MONTHLY, HEALTH_SELF_INSURANCE_REAL_GROWTH
 
-# Historic return data per country. Both generated modules share the calendar and the function
-# API; only the series names and the PPP keyword differ (CHF: real_chf_appreciation, EUR:
-# real_eur_appreciation). SimConfig.real_chf_appreciation carries the home-currency value.
+# Historic return data per country. Both generated modules expose a `HistoricDataset` with a
+# uniform API (`SimConfig.real_chf_appreciation` carries the home-currency value).
 _HISTORY = {
     "CH": SimpleNamespace(
-        module=_hr_chf,
+        dataset=_hr_chf.DATASET,
         us=_hr_chf.HISTORIC_RETURNS_US_CHF,
         non_us=_hr_chf.HISTORIC_RETURNS_NON_US_CHF,
         cash=_hr_chf.HISTORIC_RETURNS_CASH_CHF,
         gold=_hr_chf.HISTORIC_RETURNS_GOLD_CHF,
         inflation=_hr_chf.HISTORIC_SWISS_INFLATION,
         real_appreciation=_hr_chf.HISTORIC_REAL_CHF_APPRECIATION,
-        ppp_kw="real_chf_appreciation",
         currency_name="Swiss Franc",
         data_label="Swiss market data",
     ),
     "AT": SimpleNamespace(
-        module=_hr_eur,
+        dataset=_hr_eur.DATASET,
         us=_hr_eur.HISTORIC_RETURNS_US_EUR,
         non_us=_hr_eur.HISTORIC_RETURNS_NON_US_EUR,
         cash=_hr_eur.HISTORIC_RETURNS_CASH_EUR,
         gold=_hr_eur.HISTORIC_RETURNS_GOLD_EUR,
         inflation=_hr_eur.HISTORIC_AUSTRIAN_INFLATION,
         real_appreciation=_hr_eur.HISTORIC_REAL_EUR_APPRECIATION,
-        ppp_kw="real_eur_appreciation",
         currency_name="Euro",
         data_label="EUR (Austria) market data",
     ),
 }
-COUNTRY_LABELS = {"Switzerland (Zurich)": "CH", "Austria": "AT"}
+COUNTRY_LABELS = {d.name: code for code, d in COUNTRY_DEFAULTS.items()}
 # Options of the "US Dividend Withholding Tax" input (Switzerland): (withholding rate, DA-1 credit).
 US_WITHHOLDING_OPTIONS = {
     "US-domiciled (15% withheld, DA-1 credit)": (US_DIVIDEND_WITHHOLDING_RATE, True),
@@ -154,30 +151,29 @@ def _mc_matrices(
 
 def _boot_matrices(config: SimConfig, block_size_years: int, ret_btc: float, vol_btc: float) -> tuple[np.ndarray, np.ndarray]:
     hist = _HISTORY[config.country]
-    return hist.module.generate_bootstrapped_data(
+    return hist.dataset.generate_bootstrapped_data(
         num_runs=config.num_runs,
         duration_years=config.duration_years,
         seed=config.seed,
         block_size_years=block_size_years,
+        real_fx_appreciation=config.real_chf_appreciation,
         btc_equity_corr=config.btc_equity_corr,
         btc_mean=ret_btc,
         btc_vol=vol_btc,
-        stationary=True,
-        **{hist.ppp_kw: config.real_chf_appreciation},
     )
 
 
 def _hist_matrices(config: SimConfig, ret_btc: float, vol_btc: float) -> tuple[np.ndarray, np.ndarray]:
     hist = _HISTORY[config.country]
-    ret_mat = hist.module.get_historic_return_matrix(
+    ret_mat = hist.dataset.get_return_matrix(
         config.duration_years,
         seed=config.seed,
+        real_fx_appreciation=config.real_chf_appreciation,
         btc_equity_corr=config.btc_equity_corr,
         btc_mean=ret_btc,
         btc_vol=vol_btc,
-        **{hist.ppp_kw: config.real_chf_appreciation},
     )
-    return ret_mat, hist.module.get_historic_inflation_matrix(config.duration_years)
+    return ret_mat, hist.dataset.get_inflation_matrix(config.duration_years)
 
 
 # The return/inflation paths of each method are built by one of the functions above from its
@@ -707,13 +703,13 @@ real_fx_appreciation = st.sidebar.slider(
 # Historic (arithmetic mean, log-vol) pairs in the exact parameterisation of generate_monte_carlo_returns,
 # with the foreign-priced sleeves rescaled to the PPP assumption above (log-vol is invariant to that).
 _hist_us_mean, _hist_us_vol = historic_lognormal_params(
-    HIST.module.ppp_adjusted_annual_returns(HIST.us, real_fx_appreciation)
+    HIST.dataset.ppp_adjusted_annual_returns(HIST.us, real_fx_appreciation)
 )
 _hist_exus_mean, _hist_exus_vol = historic_lognormal_params(
-    HIST.module.ppp_adjusted_annual_returns(HIST.non_us, real_fx_appreciation)
+    HIST.dataset.ppp_adjusted_annual_returns(HIST.non_us, real_fx_appreciation)
 )
 _hist_gold_mean, _hist_gold_vol = historic_lognormal_params(
-    HIST.module.ppp_adjusted_annual_returns(HIST.gold, real_fx_appreciation)
+    HIST.dataset.ppp_adjusted_annual_returns(HIST.gold, real_fx_appreciation)
 )
 _hist_cash_mean = float(np.mean(HIST.cash))
 _hist_infl_mean = float(np.mean(HIST.inflation))
@@ -834,17 +830,13 @@ boot_block_years = int(st.sidebar.slider(
 ))
 random_seed = int(st.sidebar.number_input("Random Seed", value=42, min_value=0, step=1, help="Random seed for reproducible Monte Carlo, Bootstrapping, and synthetic asset simulation paths."))
 
-if int(duration) <= len(HISTORIC_YEARS):
-    hist_num_runs = len(HISTORIC_YEARS) - int(duration) + 1
-    st.sidebar.info(
-        f"Using {len(HISTORIC_YEARS)}-year historic {HIST.data_label} ({HISTORIC_YEARS[0]}–{HISTORIC_YEARS[-1]}). "
-        f"Available contiguous cohorts: {hist_num_runs}"
-        + (f" (Swiss inflation and cash data {HISTORIC_YEARS[0]}–{_hr_eur.SWISS_PROXY_LAST_YEAR}, Swiss-based cash to "
-           f"{_hr_eur.CASH_SWISS_PROXY_LAST_YEAR})" if IS_AT else "")
-    )
-else:
-    st.sidebar.error(f"Duration {int(duration)} exceeds available historic data ({len(HISTORIC_YEARS)} years).")
-    hist_num_runs = 0
+hist_num_runs = len(HISTORIC_YEARS) - int(duration) + 1
+st.sidebar.info(
+    f"Using {len(HISTORIC_YEARS)}-year historic {HIST.data_label} ({HISTORIC_YEARS[0]}–{HISTORIC_YEARS[-1]}). "
+    f"Available contiguous cohorts: {hist_num_runs}"
+    + (f" (Swiss inflation and cash data {HISTORIC_YEARS[0]}–{_hr_eur.SWISS_PROXY_LAST_YEAR}, Swiss-based cash to "
+       f"{_hr_eur.CASH_SWISS_PROXY_LAST_YEAR})" if IS_AT else "")
+)
 
 # 6. Tax Location / Assumptions
 if IS_AT:
@@ -915,10 +907,6 @@ else:
 # Stop only after every sidebar widget has rendered so Streamlit preserves widget state
 # while the user edits the allocation across two inputs.
 if not alloc_valid:
-    st.stop()
-
-if hist_num_runs == 0:
-    st.error("Cannot run simulation. Duration is too long for the available historic data.")
     st.stop()
 
 

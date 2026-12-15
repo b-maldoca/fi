@@ -1,8 +1,7 @@
 """Early Retirement Simulator (Zurich · Austria) - simulation engine package.
 
-This package is deliberately decoupled from the Streamlit UI (``app.py``) so it
-can be driven programmatically. From the repository root, no ``sys.path``
-manipulation is required::
+This package is decoupled from the Streamlit UI (``app.py``) so it can be driven
+programmatically from the repository root with no ``sys.path`` manipulation::
 
     from src import SimConfig, run_simulation
 
@@ -18,72 +17,18 @@ manipulation is required::
     )
     results = run_simulation(config, returns, inflation)
 
-The individual modules remain importable directly if you only need part of the
-surface::
-
-    from src.tax_engine import calculate_income_tax
+Individual submodules (``src.tax_engine``, ``src.tax_engine_at``, ``src.metrics``,
+``src.historic_returns``, ``src.historic_returns_eur``, ``src.safe_spending``)
+can be imported directly for specialized helpers.
 """
 
-from .historic_returns import (
-    BITCOIN_NOMINAL_MEAN,
-    BITCOIN_VOL,
-    DEFAULT_BTC_EQUITY_CORR,
-    HISTORIC_REAL_CHF_APPRECIATION,
-    HISTORIC_RETURNS,
-    HISTORIC_RETURNS_CASH_CHF,
-    HISTORIC_RETURNS_GOLD_CHF,
-    HISTORIC_RETURNS_NON_US_CHF,
-    HISTORIC_RETURNS_NON_US_USD,
-    HISTORIC_RETURNS_US_CHF,
-    HISTORIC_RETURNS_US_USD,
-    HISTORIC_SWISS_INFLATION,
-    HISTORIC_USD_CHF_FX,
-    HISTORIC_YEARS,
-    MONTHLY_CASH_CHF,
-    MONTHLY_GOLD_CHF,
-    MONTHLY_NON_US_CHF,
-    MONTHLY_US_CHF,
-    POLITIS_WHITE_BLOCK_YEARS,
-    compute_effective_sample_size,
-    generate_bootstrapped_data,
-    generate_bootstrapped_inflation,
-    generate_bootstrapped_returns,
-    get_historic_inflation_matrix,
-    get_historic_return_matrix,
-    ppp_adjusted_annual_returns,
-)
-from .metrics import (
-    OUTCOME_DEPLETED,
-    OUTCOME_FAILED,
-    OUTCOME_NEVER_BREACHED,
-    OUTCOME_RECOVERED,
-    RICH_MULTIPLE,
-    annual_effective_tax_rate,
-    annual_income_tax_rate,
-    beginning_of_year_withdrawal_rate,
-    classify_outcome,
-    classify_path_outcomes,
-    compute_success_mask,
-    compute_survival_curves,
-    cumulative_inflation,
-    effective_tax_rate,
-    first_depletion_year,
-    first_shortfall_year,
-    format_depletion_label,
-    format_shortfall_label,
-    funded_outflows,
-    lifetime_real_totals,
-    min_real_net_worth,
-    min_real_spending_pct,
-    real_final_net_worth,
-    summarize_failure_timing,
-    worst_path_order,
-    years_in_shortfall,
-)
+from .jurisdiction import COUNTRY_DEFAULTS, SUPPORTED_COUNTRIES, get_jurisdiction
+from .safe_spending import SafeSpendingResult, find_highest_safe_spending
 from .simulation_engine import (
     VALID_REBALANCE_STRATEGIES,
     VALID_SPENDING_STRATEGIES,
     SimConfig,
+    estimate_year_0_tax_breakdown,
     estimate_year_0_taxes,
     generate_monte_carlo_inflation,
     generate_monte_carlo_returns,
@@ -91,133 +36,21 @@ from .simulation_engine import (
     historic_lognormal_params,
     run_simulation,
 )
-from .jurisdiction import (
-    COUNTRY_DEFAULTS,
-    PLANNED_COUNTRIES,
-    STATE_PENSION_AGE,
-    SUPPORTED_COUNTRIES,
-    AnnualTaxes,
-    Austria,
-    CountryDefaults,
-    Jurisdiction,
-    PensionLiquidation,
-    Switzerland,
-    get_jurisdiction,
-)
-from .tax_engine import (
-    AHV_ADMIN_FEE_RATE,
-    ZURICH_CANTONAL_MULTIPLIER,
-    ZURICH_CITY_MUNICIPAL_MULTIPLIER,
-    calculate_ahv_non_worker,
-    calculate_capital_withdrawal_tax,
-    calculate_income_tax,
-    calculate_wealth_tax,
-)
-from .tax_engine_at import (
-    HEALTH_SELF_INSURANCE_MONTHLY,
-    HEALTH_SELF_INSURANCE_REAL_GROWTH,
-    KEST_RATE,
-    KEST_RATE_BANK_INTEREST,
-    PENSION_PAYMENTS_PER_YEAR,
-    calculate_annual_taxes_at,
-    calculate_income_tax_at,
-    pensioner_credit_at,
-    special_payments_tax_at,
-)
 
 __all__ = [
-    # simulation_engine
     "SimConfig",
     "run_simulation",
     "estimate_year_0_taxes",
+    "estimate_year_0_tax_breakdown",
     "get_target_weights",
     "historic_lognormal_params",
     "generate_monte_carlo_returns",
     "generate_monte_carlo_inflation",
     "VALID_SPENDING_STRATEGIES",
     "VALID_REBALANCE_STRATEGIES",
-    # jurisdiction
     "COUNTRY_DEFAULTS",
     "SUPPORTED_COUNTRIES",
-    "PLANNED_COUNTRIES",
-    "STATE_PENSION_AGE",
-    "CountryDefaults",
-    "Jurisdiction",
-    "Switzerland",
-    "Austria",
-    "AnnualTaxes",
-    "PensionLiquidation",
     "get_jurisdiction",
-    # metrics
-    "OUTCOME_DEPLETED",
-    "OUTCOME_FAILED",
-    "OUTCOME_RECOVERED",
-    "OUTCOME_NEVER_BREACHED",
-    "RICH_MULTIPLE",
-    "annual_effective_tax_rate",
-    "annual_income_tax_rate",
-    "beginning_of_year_withdrawal_rate",
-    "classify_outcome",
-    "classify_path_outcomes",
-    "compute_success_mask",
-    "compute_survival_curves",
-    "cumulative_inflation",
-    "effective_tax_rate",
-    "first_depletion_year",
-    "first_shortfall_year",
-    "format_depletion_label",
-    "format_shortfall_label",
-    "funded_outflows",
-    "lifetime_real_totals",
-    "min_real_net_worth",
-    "min_real_spending_pct",
-    "real_final_net_worth",
-    "summarize_failure_timing",
-    "worst_path_order",
-    "years_in_shortfall",
-    # tax_engine
-    "AHV_ADMIN_FEE_RATE",
-    "ZURICH_CANTONAL_MULTIPLIER",
-    "ZURICH_CITY_MUNICIPAL_MULTIPLIER",
-    "calculate_income_tax",
-    "calculate_wealth_tax",
-    "calculate_capital_withdrawal_tax",
-    "calculate_ahv_non_worker",
-    # tax_engine_at
-    "KEST_RATE",
-    "KEST_RATE_BANK_INTEREST",
-    "PENSION_PAYMENTS_PER_YEAR",
-    "HEALTH_SELF_INSURANCE_MONTHLY",
-    "HEALTH_SELF_INSURANCE_REAL_GROWTH",
-    "calculate_income_tax_at",
-    "pensioner_credit_at",
-    "special_payments_tax_at",
-    "calculate_annual_taxes_at",
-    # historic_returns
-    "HISTORIC_YEARS",
-    "HISTORIC_REAL_CHF_APPRECIATION",
-    "BITCOIN_NOMINAL_MEAN",
-    "BITCOIN_VOL",
-    "DEFAULT_BTC_EQUITY_CORR",
-    "POLITIS_WHITE_BLOCK_YEARS",
-    "HISTORIC_RETURNS",
-    "HISTORIC_RETURNS_US_CHF",
-    "HISTORIC_RETURNS_NON_US_CHF",
-    "HISTORIC_RETURNS_CASH_CHF",
-    "HISTORIC_RETURNS_GOLD_CHF",
-    "HISTORIC_RETURNS_US_USD",
-    "HISTORIC_RETURNS_NON_US_USD",
-    "HISTORIC_SWISS_INFLATION",
-    "HISTORIC_USD_CHF_FX",
-    "MONTHLY_CASH_CHF",
-    "MONTHLY_GOLD_CHF",
-    "MONTHLY_NON_US_CHF",
-    "MONTHLY_US_CHF",
-    "compute_effective_sample_size",
-    "get_historic_return_matrix",
-    "get_historic_inflation_matrix",
-    "ppp_adjusted_annual_returns",
-    "generate_bootstrapped_data",
-    "generate_bootstrapped_returns",
-    "generate_bootstrapped_inflation",
+    "SafeSpendingResult",
+    "find_highest_safe_spending",
 ]

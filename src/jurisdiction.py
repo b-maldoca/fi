@@ -42,7 +42,6 @@ STATE_PENSION_AGE = 65
 class CountryDefaults:
     """Country-level defaults shared by `SimConfig` and the UI."""
 
-    code: str
     name: str
     currency: str
     # State pension payments per calendar year (12 in CH; 14 in AT incl. 13th/14th payment).
@@ -55,7 +54,6 @@ class CountryDefaults:
 
 COUNTRY_DEFAULTS: dict[str, CountryDefaults] = {
     "CH": CountryDefaults(
-        code="CH",
         name="Switzerland (Zurich)",
         currency="CHF",
         pension_payments_per_year=12,
@@ -63,7 +61,6 @@ COUNTRY_DEFAULTS: dict[str, CountryDefaults] = {
         cash_rate=0.01,
     ),
     "AT": CountryDefaults(
-        code="AT",
         name="Austria",
         currency="EUR",
         pension_payments_per_year=PENSION_PAYMENTS_PER_YEAR,  # 12 regular + 13th/14th payment
@@ -73,8 +70,6 @@ COUNTRY_DEFAULTS: dict[str, CountryDefaults] = {
     ),
 }
 SUPPORTED_COUNTRIES: tuple[str, ...] = tuple(COUNTRY_DEFAULTS)
-# Specified in the docs but not implemented yet; rejected by `SimConfig` validation.
-PLANNED_COUNTRIES: tuple[str, ...] = ()
 
 
 def indexed_tax(tax_fn, taxable_amount: np.ndarray, bracket_factors: np.ndarray, *args) -> np.ndarray:
@@ -100,28 +95,6 @@ def indexed_tax(tax_fn, taxable_amount: np.ndarray, bracket_factors: np.ndarray,
     parameters rather than inflation-linked ones.
     """
     return bracket_factors * tax_fn(taxable_amount / bracket_factors, *args)
-
-
-def next_bracket_factors_skip_deflation(
-    bracket_factors: np.ndarray, indexed_cpi_level: np.ndarray, inflation: np.ndarray, indexation: float
-) -> np.ndarray:
-    """Austrian rule (§ 33a EStG): only a positive inflation rate is passed to the brackets.
-
-    A deflation year leaves the brackets unchanged and is never clawed back: the next positive
-    inflation is applied to the unchanged brackets.
-    """
-    return bracket_factors * (1.0 + indexation * np.maximum(0.0, inflation))
-
-
-def next_bracket_factors_high_water_mark(
-    bracket_factors: np.ndarray, indexed_cpi_level: np.ndarray, inflation: np.ndarray, indexation: float
-) -> np.ndarray:
-    """Swiss rule (Art. 39 Abs. 2 DBG, § 48 StG ZH): no downward adjustment after deflation, and the
-    next adjustment is measured from the index level of the last adjustment.
-
-    The brackets therefore follow the high-water mark of the (indexation-weighted) CPI level.
-    """
-    return np.maximum(bracket_factors, indexed_cpi_level)
 
 
 @dataclass
@@ -167,10 +140,6 @@ class Jurisdiction(Protocol):
         `indexed_cpi_level` is the cumulative CPI level weighted by `indexation` (incl. this year),
         `inflation` this year's CPI change.
         """
-        ...
-
-    def estimate_year_0_taxes_for_weights(self, config: SimConfig, init_wealth: float, weights: np.ndarray) -> float:
-        """Year 0 total taxes and mandatory contributions for a given allocation."""
         ...
 
     def liquidate_pensions(
@@ -226,8 +195,9 @@ def year_0_tax_assessment(
 
     Assumes Year-0 values: dividends on the Year-0 equity holdings, interest at `config.cash_rate`,
     taxable wealth = liquid wealth minus the year's base expenses, no inflation or bracket indexation,
-    no realized gains (the cost basis equals the market value on day 0), and the state pension only if
-    retiring at or after the pension age.
+    no realized gains (the cost basis equals the market value on day 0 and Year-0 price moves before the
+    year-end sale are unknown at estimation time; the simulation itself taxes whatever gain that sale
+    actually realizes), and the state pension only if retiring at or after the pension age.
     """
     one = np.ones(1)
     us_dividends = max(0.0, init_wealth * float(weights[0])) * config.dividend_yield
@@ -262,7 +232,8 @@ class Switzerland:
     def next_bracket_factors(
         self, bracket_factors: np.ndarray, indexed_cpi_level: np.ndarray, inflation: np.ndarray, indexation: float
     ) -> np.ndarray:
-        return next_bracket_factors_high_water_mark(bracket_factors, indexed_cpi_level, inflation, indexation)
+        """Swiss rule (Art. 39 Abs. 2 DBG, § 48 StG ZH): brackets follow the high-water mark of CPI."""
+        return np.maximum(bracket_factors, indexed_cpi_level)
 
     def year_0_liquid_wealth(self, config: SimConfig) -> float:
         """
@@ -292,9 +263,6 @@ class Switzerland:
             calculate_capital_withdrawal_tax(total_pension_liq, config.cantonal_multiplier, config.municipal_multiplier)
         )
         return float(total_pension_liq), cap_tax
-
-    def estimate_year_0_taxes_for_weights(self, config: SimConfig, init_wealth: float, weights: np.ndarray) -> float:
-        return float(year_0_tax_assessment(self, config, init_wealth, weights).total[0])
 
     def liquidate_pensions(
         self,
@@ -467,7 +435,8 @@ class Austria:
     def next_bracket_factors(
         self, bracket_factors: np.ndarray, indexed_cpi_level: np.ndarray, inflation: np.ndarray, indexation: float
     ) -> np.ndarray:
-        return next_bracket_factors_skip_deflation(bracket_factors, indexed_cpi_level, inflation, indexation)
+        """Austrian rule (§ 33a EStG): only positive inflation is passed to brackets; deflation is skipped."""
+        return bracket_factors * (1.0 + indexation * np.maximum(0.0, inflation))
 
     @staticmethod
     def _health_self_insurance_due(config: SimConfig, age: int) -> bool:
@@ -493,15 +462,6 @@ class Austria:
 
     def day_1_pension_payout(self, config: SimConfig) -> tuple[float, float]:
         return 0.0, 0.0
-
-    def estimate_year_0_taxes_for_weights(self, config: SimConfig, init_wealth: float, weights: np.ndarray) -> float:
-        """KESt on Year-0 dividends and interest, pension taxes and health insurance.
-
-        Assumes the Year-0 outflow sale realizes no gain: the cost basis equals the market value on
-        day 0 (PRD decision 5) and the Year-0 price moves before the year-end sale are not known at
-        estimation time. The simulation itself taxes whatever gain that sale actually realizes.
-        """
-        return float(year_0_tax_assessment(self, config, init_wealth, weights).total[0])
 
     def liquidate_pensions(
         self,
@@ -578,5 +538,4 @@ def get_jurisdiction(country: str) -> Jurisdiction:
 
 
 def unsupported_country_message(country: str) -> str:
-    planned = " It is specified in the docs (PRD §8) but not implemented yet." if country in PLANNED_COUNTRIES else ""
-    return f"Unsupported country {country!r}. Supported: {list(SUPPORTED_COUNTRIES)}.{planned}"
+    return f"Unsupported country {country!r}. Supported: {list(SUPPORTED_COUNTRIES)}."

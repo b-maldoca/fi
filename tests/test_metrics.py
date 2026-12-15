@@ -17,7 +17,6 @@ from src.metrics import (
     format_depletion_label,
     format_shortfall_label,
     min_real_net_worth,
-    min_real_spending_pct,
     real_final_net_worth,
     summarize_failure_timing,
     worst_path_order,
@@ -237,21 +236,6 @@ def test_age_64_bridge_depletion_and_post_bankruptcy_ahv_recovery_partition():
     assert curves["above_target_pct"][-1] == pytest.approx(50.0)
 
 
-def test_min_real_spending_pct():
-    history = {
-        "expenses_paid": np.array([
-            [100.0, 80.0],
-            [110.0, 66.0],
-        ]),
-    }
-    # 10% inflation in year 2 -> cumulative price levels [1.0, 1.1]
-    inf = np.array([[0.0, 0.10], [0.0, 0.10]])
-    # Run 0 real expenses: [100, 100] -> min 100% of 100 base
-    # Run 1 real expenses: [80, 60] -> min 60% of 100 base
-    assert np.allclose(min_real_spending_pct(history, inf, 100.0), [100.0, 60.0])
-    assert np.allclose(min_real_spending_pct(history, inf, 0.0), [100.0, 100.0])
-
-
 def test_first_shortfall_year_and_format_label():
     # 3 years (ages 40, 41, 42), 3 runs. NW_0 = 100, success_pct = 50%
     # No inflation -> target is 50.0 every year.
@@ -333,8 +317,6 @@ def test_worst_path_order_tie_breaks_by_final_real_within_groups():
 
 
 def test_funded_outflows_exclude_unpaid_amounts_of_depleted_runs():
-    import pytest
-
     from src.metrics import funded_outflows
 
     history = {
@@ -346,8 +328,6 @@ def test_funded_outflows_exclude_unpaid_amounts_of_depleted_runs():
     exp, tax = funded_outflows(history)
     np.testing.assert_allclose(exp[:, 0], [60_000.0, 40_000.0, 0.0])
     np.testing.assert_allclose(tax[:, 0], [1_000.0, 1_000.0, 0.0])
-    # The minimum real spending of the depleted run is what it could actually pay (0%).
-    assert min_real_spending_pct(history, np.zeros((1, 3)), 60_000.0)[0] == pytest.approx(0.0)
     # Without a deficit key nothing changes.
     exp2, tax2 = funded_outflows({k: v for k, v in history.items() if k != "unfunded_deficit"})
     np.testing.assert_allclose(exp2, history["expenses_paid"])

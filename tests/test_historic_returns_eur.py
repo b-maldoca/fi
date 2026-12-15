@@ -28,7 +28,7 @@ def test_same_calendar_and_shapes_as_chf_module():
     for name in ("MONTHLY_US_EUR", "MONTHLY_NON_US_EUR", "MONTHLY_CASH_EUR", "MONTHLY_GOLD_EUR"):
         assert getattr(eur, name).shape == (N_YEARS * 12,)
     for name in ("HISTORIC_RETURNS_US_EUR", "HISTORIC_RETURNS_NON_US_EUR", "HISTORIC_RETURNS_CASH_EUR",
-                 "HISTORIC_RETURNS_GOLD_EUR", "HISTORIC_AUSTRIAN_INFLATION", "HISTORIC_USD_EUR_FX"):
+                 "HISTORIC_RETURNS_GOLD_EUR", "HISTORIC_AUSTRIAN_INFLATION"):
         assert getattr(eur, name).shape == (N_YEARS,)
 
 
@@ -92,7 +92,8 @@ def test_post_1957_fx_is_market_rate():
     fx = _load_monthly("usd_eur.csv")
     years = eur.HISTORIC_YEARS[~PROXY_YEARS]
     expected = np.array([_dec(fx, y) / _dec(fx, y - 1) - 1.0 for y in years])
-    np.testing.assert_allclose(eur.HISTORIC_USD_EUR_FX[~PROXY_YEARS], expected, atol=1e-8)
+    implied_fx = (1.0 + eur.HISTORIC_RETURNS_US_EUR[~PROXY_YEARS]) / (1.0 + eur.HISTORIC_RETURNS_US_USD[~PROXY_YEARS]) - 1.0
+    np.testing.assert_allclose(implied_fx, expected, atol=1e-6)
 
 
 def test_historic_real_eur_appreciation_is_within_plausible_range():
