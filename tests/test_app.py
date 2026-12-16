@@ -365,7 +365,7 @@ def test_app_runs_in_austria_mode(at_default_app):
     assert "Number of Pillar 3a Accounts" not in inputs
     assert "Municipal Multiplier (Steuerfuss, %)" not in inputs
     assert "Taxable Liquid Wealth (EUR)" in inputs and "EUR Cash" in inputs
-    assert inputs["Taxable Liquid Wealth (EUR)"].value == 3_250_000
+    assert inputs["Taxable Liquid Wealth (EUR)"].value == 3_000_000
     assert "Expected Monthly Gross State Pension from age 65 (EUR, paid 14×/yr)" in inputs
     assert inputs["EUR Cash Nominal Mean (%)"].value == pytest.approx(2.0)
     assert inputs["Tax Bracket Indexation (% of CPI)"].value == pytest.approx(66.7)
@@ -418,7 +418,7 @@ def test_switching_country_resets_country_defaults():
     at = _start_fast()
     _select_austria(at)
     at.run()
-    assert _num(at, "Taxable Liquid Wealth (EUR)").value == 3_250_000
+    assert _num(at, "Taxable Liquid Wealth (EUR)").value == 3_000_000
     assert _num(at, "EUR Cash Nominal Mean (%)").value == pytest.approx(2.0)
     _select(at, "Country").set_value("Switzerland (Zurich)")
     at.run()
@@ -452,7 +452,7 @@ def test_switching_country_keeps_custom_allocations_and_btc_mean():
     assert inputs["EUR Cash"].value == pytest.approx(15.0)
     assert inputs["Gold"].value == pytest.approx(10.0)
     assert inputs["Bitcoin Nominal Mean (%)"].value == pytest.approx(10.0)
-    assert inputs["Taxable Liquid Wealth (EUR)"].value == 3_250_000
+    assert inputs["Taxable Liquid Wealth (EUR)"].value == 3_000_000
 
 
 def test_austrian_health_insurance_input_reaches_the_simulation():

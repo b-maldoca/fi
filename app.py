@@ -329,7 +329,7 @@ for _key, _default in (
     ("ret_cash_pct", round(CDEF.cash_rate * 100.0, 1)),
     ("bracket_indexation_pct", round(CDEF.bracket_indexation * 100.0, 1)),
     # Swiss liquid wealth excludes Pillar 2 / 3a, so the two countries have different defaults.
-    ("initial_liquid_wealth_input", 3_250_000 if COUNTRY == "AT" else 2_450_000),
+    ("initial_liquid_wealth_input", 3_000_000 if COUNTRY == "AT" else 2_450_000),
 ):
     if _country_changed or _key not in st.session_state:
         st.session_state[_key] = _default

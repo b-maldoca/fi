@@ -34,7 +34,7 @@ All sidebar inputs carry widget-level bounds matching `SimConfig` validation ([D
 | Success Criteria | **Target Ending NW (% of Inflation-Adj. Start NW)** | `50.0%` | `≥ 0.0%` | `0.0%` = pure survival (`NW > 0`) |
 | Success Criteria | **Find Highest Safe Spending** | `On` (`True`) | Checkbox | Runs safe-spending search per engine |
 | Success Criteria | **Highest Safe Spending: Target Success (%)** | `95.0%` | `1.0–100.0%` | Disabled when checkbox is off |
-| Initial Assets | **Taxable Liquid Wealth** | `2,450,000 CHF` / `3,250,000 EUR` | `≥ 0` | Allocated to target weights on Day 0 (AT: Day-0 basis = market value) |
+| Initial Assets | **Taxable Liquid Wealth** | `2,450,000 CHF` / `3,000,000 EUR` | `≥ 0` | Allocated to target weights on Day 0 (AT: Day-0 basis = market value) |
 | Initial Assets (CH) | **Pillar 2 (Freizügigkeitskonto)** | `450,000 CHF` | `≥ 0` | Hidden & forced `0` in AT |
 | Initial Assets (CH) | **Number of Pillar 3a Accounts** | `5` | `0–5` | Hidden & forced `0` in AT |
 | Initial Assets (CH) | **Balance per Pillar 3a Account (CHF)** | `20,000 CHF` | `≥ 0` | Equal across all accounts (`[bal] * count`); disabled when count = 0 |
@@ -45,7 +45,7 @@ All sidebar inputs carry widget-level bounds matching `SimConfig` validation ([D
 | Spending | **Spending Model** | `Vanguard Dynamic` | `Static`, `Dynamic (Floor & Ceiling)`, `Vanguard Dynamic` | Controls annual living expense formula |
 | Spending | **Annual Base Expenses** | `85,000` (`CHF`/`EUR`) | `≥ 0` | Net living expenses (excl. taxes), today's money |
 | Spending (Dynamic) | **Reduced Expense Floor (%)** / **Expanded Expense Ceiling (%)** | `85.0%` / `115.0%` | `≥ 0.0%` / `≥ Floor` | Shown for `Dynamic (Floor & Ceiling)` |
-| Spending (Vanguard) | **Target Withdrawal Rate (%)** | Synced (`3.37%` CH / `3.15%` AT) | `≥ 0.0%` | Tax-inclusive TWR; bi-directionally synced with Annual Base Expenses; disabled while allocation ≠ 100% |
+| Spending (Vanguard) | **Target Withdrawal Rate (%)** | Synced (`3.37%` CH / `3.37%` AT) | `≥ 0.0%` | Tax-inclusive TWR; bi-directionally synced with Annual Base Expenses; disabled while allocation ≠ 100% |
 | Spending (Vanguard) | **Max Annual Cut / Floor (%)** / **Max Annual Raise / Ceiling (%)** | `5.0%` / `5.0%` | `0.0–100.0%` / `≥ 0.0%` | Shown for `Vanguard Dynamic` |
 | Income & Yield | **Expected Monthly Pension from age 65** | `2,000` (`CHF`/`EUR`) | `≥ 0` | Paid `12×/yr` in CH (AHV), `14×/yr` gross in AT (ASVG) |
 | Income & Yield | **Dividend Yield (%)** | `1.5%` | `0.0–99.9%` | Applied to US and Non-US equity holdings |
@@ -196,7 +196,7 @@ All Austrian sidebar defaults and labels appear in §4.1. Key rule differences:
 * **EUR Cash interest**: `EUR Cash × max(0.0, realized_cash_ret)`, taxed at **25%** (§ 27a Abs. 1 Z 1 EStG).
 * **In-year loss offset (§ 27 Abs. 8 EStG)**: Realized losses offset realized gains and dividends within the same calendar year (`27.5%` pool only; bank interest excluded). No loss carry-forward across years.
 * **Settlement & outflow solver**: All KESt is settled at Month 11. Because the year-end sale realizes gains or losses affecting the same year's tax, the engine solves `sale = expenses + taxes(gains_so_far + gain(sale))` via vectorized Illinois-safeguarded regula falsi (convergent for both gains and steep capital losses) and settles any tiny rounding residual against cash. Gains/losses from the subsequent year-end rebalance carry into next year's pool.
-* **Cash-first before year-end rebalance**: Under `Monthly`, `Quarterly`, `Yearly`, and `Cash Tent` rebalancing, positive EUR Cash (e.g., state pension and interest) funds the outflow before selling holdings so cash is never recycled through a taxed sell-and-buy-back. Under `Threshold` and `Never`, selling stays proportional (Smart Cash Buffer downturn runs still spend cash first). At app defaults (`1,000` bootstrap runs, 50 years, `€3.25M`, `€85k`, `€2k/mo` pension, Cash Tent, Vanguard Dynamic), median real lifetime taxes are `€5.43M`, median real ending NW `€13.7M`, success `98.7%` (`€6.27M` taxes under Yearly + Static).
+* **Cash-first before year-end rebalance**: Under `Monthly`, `Quarterly`, `Yearly`, and `Cash Tent` rebalancing, positive EUR Cash (e.g., state pension and interest) funds the outflow before selling holdings so cash is never recycled through a taxed sell-and-buy-back. Under `Threshold` and `Never`, selling stays proportional (Smart Cash Buffer downturn runs still spend cash first). At app defaults (`1,000` bootstrap runs, 50 years, `€3.0M`, `€85k`, `€2k/mo` pension, Cash Tent, Vanguard Dynamic), median real lifetime taxes are `€4.77M`, median real ending NW `€11.3M`, success `98.0%` (`€5.48M` taxes under Yearly + Static).
 * **Regelbesteuerungsoption (§ 27a Abs. 5 EStG)**: Every year the engine evaluates both (a) flat KESt (`27.5%` pool + `25%` interest + progressive tax on pension) and (b) progressive tariff on pension + pool + interest together, applying the lower total (all-or-nothing, same-year timing; e.g., `€30k` gains with no other income pays `≈ €4.1k` progressive vs. `€8.25k` flat).
 
 #### B. Progressive Income Tax (§ 33 EStG, 2026 Tariff)
@@ -231,4 +231,4 @@ Wealth tax, AHV non-worker contributions, and Pillar 2/3a withdrawal tax are `0`
 * Reuses all §4.3 charts and KPIs with Austrian labels (`EUR`, `State Pension`, `Pre-Pension`, `Age 65 (State Pension)`), a prominent Swiss-data warning banner above the results, and `Liquid Solvent` / Pre-AHV liquid-depletion lines hidden (no locked pillars).
 * Reports `tax_components` (`income_tax`, `kest`, `health_insurance`), `tax_details["taxable_income"]`, and cost-basis outputs (`realized_gains`, `unrealized_gains`, `cost_basis_by_class`).
 * **After-tax watermark**: Deducts `27.5% × max(0, carried_gains + intra_year_realized_gains + unrealized_gains)`. Equals gross starting net worth on Day 0.
-* **Ending net worth is gross of latent KESt by design**: Success, TL;DR, ending-NW metrics, and cohort tables do *not* deduct latent KESt on unrealized gains or final-year carried rebalance gains (`~17%` of median ending NW at app defaults in Historic Backtesting).
+* **Ending net worth is gross of latent KESt by design**: Success, TL;DR, ending-NW metrics, and cohort tables do *not* deduct latent KESt on unrealized gains or final-year carried rebalance gains (`~18%` of median ending NW at app defaults in Historic Backtesting).

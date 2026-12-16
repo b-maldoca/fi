@@ -52,7 +52,7 @@ Both jurisdictions run in the same app and engine (`SimConfig(country="CH" | "AT
 
 | Area | Switzerland (Canton Zurich) | Austria |
 | :--- | :--- | :--- |
-| Currency & default start wealth | CHF (`2,450k` liquid + `450k` P2 + `5 × 20k` P3a) | EUR (`3,250k` liquid; no locked pillars) |
+| Currency & default start wealth | CHF (`2,450k` liquid + `450k` P2 + `5 × 20k` P3a) | EUR (`3,000k` liquid; no locked pillars) |
 | Income tax | Federal + Zurich 2026 tariffs (95% / 119% Steuerfuss), 11.5% federal cap | § 33 EStG 2026 tariff, § 67 13th/14th bands (€2,615 Freigrenze), pensioner credit |
 | Wealth tax | Zurich progressive tariff on year-end liquid wealth | None |
 | Capital gains tax | None (average-cost basis still tracked) | 27.5% KESt on stocks, gold ETC & Bitcoin, in-year loss offset, Regelbesteuerungsoption |
@@ -61,7 +61,7 @@ Both jurisdictions run in the same app and engine (`SimConfig(country="CH" | "AT
 | State pension (from age 65) | Monthly AHV, paid `12×/yr` | Monthly gross ASVG pension, paid `14×/yr` (6% health contrib capped at €6,930/payment) |
 | Locked pensions | Pillar 2 (age 65) & up to 5 Pillar 3a accounts (ages 60–64); separate capital withdrawal tax | Out of scope (rejected if > 0) |
 | Tax bracket indexation | Default `100%` of CPI; high-water mark (never lowered in deflation) | Default `66.7%` of CPI (§ 33a EStG); deflation years skipped |
-| Ending NW & success metric | Gross (liquid wealth carries no latent tax) | Gross of latent KESt by design (~17% of median ending NW at defaults; deducted only in the after-tax watermark) |
+| Ending NW & success metric | Gross (liquid wealth carries no latent tax) | Gross of latent KESt by design (~18% of median ending NW at defaults; deducted only in the after-tax watermark) |
 | Tax verification | Golden tests vs. official 2026 ESTV calculator (within CHF 1–4) | Golden tests vs. 2026 BMF Brutto-Netto-Rechner for pensions (13 cases, ≤ €0.13) + hand-computed KESt examples |
 
 ## Features
