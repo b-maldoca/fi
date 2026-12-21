@@ -95,6 +95,8 @@ def at_default_app():
 def test_app_runs_with_defaults(ch_default_app):
     at = ch_default_app
     assert not at.error, [e.value for e in at.error]
+    assert _num(at, "Gold").value == pytest.approx(5.0)
+    assert _num(at, "Bitcoin").value == pytest.approx(5.0)
     assert [h.value for h in at.main.header] == ["Historic Backtesting", "Historic Bootstrapping", "Monte Carlo"]
     tldr_els = [m for m in at.markdown if m.value.startswith("### ")]
     tldr = [m.value for m in tldr_els]

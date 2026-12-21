@@ -420,8 +420,8 @@ for _key, _default in (
     ("alloc_us_pct", 50.0),
     ("alloc_non_us_pct", 30.0),
     ("alloc_cash_pct", 10.0),
-    ("alloc_gold_pct", 3.0),
-    ("alloc_btc_pct", 7.0),
+    ("alloc_gold_pct", 5.0),
+    ("alloc_btc_pct", 5.0),
 ):
     if _key not in st.session_state:
         st.session_state[_key] = _default
