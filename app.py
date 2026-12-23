@@ -16,7 +16,7 @@ from src.historic_returns import (
     POLITIS_WHITE_BLOCK_YEARS,
     compute_effective_sample_size,
 )
-from src.jurisdiction import COUNTRY_DEFAULTS, get_jurisdiction
+from src.jurisdiction import COUNTRY_DEFAULTS, STATE_PENSION_AGE, get_jurisdiction
 from src.metrics import (
     RICH_MULTIPLE,
     annual_effective_tax_rate,
@@ -33,7 +33,9 @@ from src.metrics import (
     funded_outflows,
     lifetime_real_totals,
     min_real_net_worth,
+    path_year_statement,
     real_final_net_worth,
+    representative_path_indices,
     summarize_failure_timing,
     worst_path_order,
     years_in_shortfall,
@@ -53,9 +55,12 @@ from src.simulation_engine import (
     run_simulation,
 )
 from src.tax_engine import (
+    AHV_MAX_CLAIMING_AGE,
+    AHV_MIN_CLAIMING_AGE,
     US_DIVIDEND_WITHHOLDING_RATE,
     ZURICH_CANTONAL_MULTIPLIER,
     ZURICH_CITY_MUNICIPAL_MULTIPLIER,
+    ahv_claiming_factor,
 )
 from src.tax_engine_at import HEALTH_SELF_INSURANCE_MONTHLY, HEALTH_SELF_INSURANCE_REAL_GROWTH
 
@@ -99,6 +104,7 @@ COUNTRY_ONLY_INPUT_DEFAULTS = {
     "initial_pillar_2_input": 450_000,
     "num_pillar_3a_input": 5,
     "pillar_3a_balance_input": 20_000,
+    "ahv_claiming_age_input": STATE_PENSION_AGE,
     "us_withholding_choice": next(iter(US_WITHHOLDING_OPTIONS)),
     "municipal_multiplier_pct": ZURICH_CITY_MUNICIPAL_MULTIPLIER * 100.0,
     "health_insurance_monthly_input": float(HEALTH_SELF_INSURANCE_MONTHLY),
@@ -480,6 +486,7 @@ def get_year0_taxes(exp: float) -> float:
         live_div_yield = float(st.session_state.get("dividend_yield_pct", 1.5)) / 100.0
         live_cash_rate = float(st.session_state.get("ret_cash_pct", CDEF.cash_rate * 100.0)) / 100.0
         live_ahv = float(st.session_state.get("monthly_ahv_input", 2000))
+        live_ahv_claiming_age = int(st.session_state.get("ahv_claiming_age_input", STATE_PENSION_AGE))
         live_muni_mult = float(st.session_state.get("municipal_multiplier_pct", ZURICH_CITY_MUNICIPAL_MULTIPLIER * 100.0)) / 100.0
         live_health = float(st.session_state.get("health_insurance_monthly_input", HEALTH_SELF_INSURANCE_MONTHLY))
         live_wht_rate, live_wht_credit = _live_us_withholding()
@@ -504,6 +511,7 @@ def get_year0_taxes(exp: float) -> float:
             tent_duration_years=tent_duration_years,
             annual_base_expenses=exp,
             monthly_ahv_pension=live_ahv,
+            ahv_claiming_age=live_ahv_claiming_age,
             cantonal_multiplier=cantonal_multiplier,
             municipal_multiplier=live_muni_mult,
             country=COUNTRY,
@@ -537,6 +545,7 @@ _vanguard_sync_sig = (
     round(float(st.session_state.get("dividend_yield_pct", 1.5)), 2),
     round(float(st.session_state.get("ret_cash_pct", CDEF.cash_rate * 100.0)), 2),
     round(float(st.session_state.get("monthly_ahv_input", 2000)), 2),
+    STATE_PENSION_AGE if IS_AT else int(st.session_state.get("ahv_claiming_age_input", STATE_PENSION_AGE)),
     round(float(st.session_state.get("municipal_multiplier_pct", ZURICH_CITY_MUNICIPAL_MULTIPLIER * 100.0)), 2),
     round(float(st.session_state.get("health_insurance_monthly_input", HEALTH_SELF_INSURANCE_MONTHLY)), 2),
     _live_us_withholding(),
@@ -638,7 +647,7 @@ elif spending_strategy == "Vanguard Dynamic":
 # Convert tax-inclusive UI withdrawal rate into net living expense rate of net worth for SimConfig
 vanguard_target_rate = (annual_expenses / total_start_nw) if total_start_nw > 0 else (twr_pct / 100.0)
 
-st.sidebar.subheader("Income & Yield")
+st.sidebar.subheader("Income, Yield & Fees")
 if IS_AT:
     monthly_ahv = st.sidebar.number_input(
         "Expected Monthly Gross State Pension from age 65 (EUR, paid 14×/yr)",
@@ -655,9 +664,62 @@ if IS_AT:
             "Brutto-Netto-Rechner. Health self-insurance stops when a positive pension starts."
         ),
     )
+    ahv_claiming_age = STATE_PENSION_AGE
 else:
-    monthly_ahv = st.sidebar.number_input("Expected Monthly AHV Pension from age 65 (CHF)", value=2000, min_value=0, step=100, key="monthly_ahv_input", help="The monthly AHV pension you expect to receive starting at age 65 (in today's CHF, adjusted annually for CPI inflation in the simulation).")
+    monthly_ahv = st.sidebar.number_input(
+        "Expected Monthly AHV Pension at age 65 (CHF, paid 13×/yr)",
+        value=2000,
+        min_value=0,
+        step=100,
+        key="monthly_ahv_input",
+        help=(
+            "Your expected monthly AHV old-age pension at the statutory reference age of 65, in today's CHF "
+            "(adjusted annually for CPI inflation in the simulation). Paid 13 times a year (12 regular payments + "
+            "the 13th AHV pension effective Dec 2026, Art. 34ter AHVG). If you choose an earlier or later claiming "
+            "age below, this base amount is automatically scaled by the statutory AHV reduction or deferral supplement."
+        ),
+    )
+    ahv_claiming_age = int(st.sidebar.number_input(
+        "AHV Claiming Age",
+        key="ahv_claiming_age_input",
+        min_value=AHV_MIN_CLAIMING_AGE,
+        max_value=AHV_MAX_CLAIMING_AGE,
+        step=1,
+        help=(
+            "Age at which you start drawing your Swiss AHV pension (Art. 39–40 AHVG / AHV 21; reference age 65):\n"
+            "- Early claiming (Vorbezug): 63 (−13.6%), 64 (−6.8%). Mandatory non-worker AHV contributions still "
+            "continue until reference age 65, and early AHV payouts count in the 20× pension-income base.\n"
+            "- Reference age: 65 (0.0%).\n"
+            "- Deferred claiming (Aufschub): 66 (+5.2%), 67 (+10.8%), 68 (+17.1%), 69 (+24.0%), 70 (+31.5%). "
+            "Non-worker AHV contribution duty still ends at age 65.\n\n"
+            "The adjustment applies for life (including the 13th AHV pension). Pillar 2 continues to liquidate at age 65."
+        ),
+    ))
+    if ahv_claiming_age != STATE_PENSION_AGE and monthly_ahv > 0:
+        _ahv_factor = ahv_claiming_factor(ahv_claiming_age)
+        _eff_ahv = monthly_ahv * _ahv_factor
+        st.sidebar.caption(
+            f"Effective AHV from age {ahv_claiming_age}: {_eff_ahv:,.0f} CHF/mo × 13/yr ({(_ahv_factor - 1.0) * 100:+.1f}%)"
+        )
 dividend_yield = st.sidebar.number_input("Dividend Yield (%)", value=1.5, min_value=0.0, max_value=99.9, step=0.1, format="%.1f", key="dividend_yield_pct", help="Expected annual dividend yield on US and Non-US equity holdings.") / 100.0
+annual_fee_rate = st.sidebar.number_input(
+    "Annual Portfolio Fee / TER (%)",
+    value=0.20,
+    min_value=0.0,
+    max_value=5.0,
+    step=0.05,
+    format="%.2f",
+    key="annual_fee_rate_pct",
+    help=(
+        "Ongoing annual fund expense ratio (TER) and brokerage custody fee applied uniformly across all three "
+        "simulation engines (Historic Backtesting, Bootstrapping, and Monte Carlo). Deducted monthly from invested "
+        "non-cash sleeves (US Stocks, Non-US Stocks, Gold, Bitcoin"
+        + ("" if IS_AT else ", and Pillar 2 / 3a funds")
+        + "); Cash is exempt.\n\n"
+        "Typical ranges: 0.06%–0.22% (low-cost ETFs at IBKR/Flatex), 0.35%–0.50% (Pillar 3a / custody banks), "
+        "0.00% to model zero fees."
+    ),
+) / 100.0
 
 if not IS_AT:
     st.sidebar.selectbox(
@@ -950,6 +1012,8 @@ def create_config(num_runs: int, *, mc_inflation: bool = True) -> SimConfig:
         enable_smart_selling=enable_smart_selling,
         annual_base_expenses=annual_expenses,
         monthly_ahv_pension=monthly_ahv,
+        ahv_claiming_age=ahv_claiming_age,
+        annual_fee_rate=annual_fee_rate,
         cantonal_multiplier=cantonal_multiplier,
         municipal_multiplier=municipal_multiplier,
         bracket_indexation=bracket_indexation,
@@ -1104,15 +1168,41 @@ def _apply_chart_layout(
     fig.update_layout(**layout_kwargs)
 
 
-def _add_age_65_vline(fig: go.Figure, config: SimConfig, annotation_position: str = "bottom left") -> None:
-    if config.start_age < 65 < config.start_age + config.duration_years:
+def _add_pension_vlines(fig: go.Figure, config: SimConfig, annotation_position: str = "bottom left") -> None:
+    end_age = config.start_age + config.duration_years
+    pension_start = get_jurisdiction(config.country).pension_start_age(config)
+    if IS_AT or pension_start == STATE_PENSION_AGE:
+        if config.start_age < STATE_PENSION_AGE < end_age:
+            fig.add_vline(
+                x=STATE_PENSION_AGE,
+                line_width=1.5,
+                line_dash="dash",
+                line_color="gray",
+                annotation_text="Age 65 (State Pension)" if IS_AT else "Age 65 (AHV + P2)",
+                annotation_position=annotation_position,
+            )
+        return
+    v_pos = "top" if "top" in annotation_position else "bottom"
+    # Anchor the smaller age outward to the left and the larger age outward to the right so labels never collide.
+    p2_pos = f"{v_pos} left" if STATE_PENSION_AGE < pension_start else f"{v_pos} right"
+    ahv_pos = f"{v_pos} right" if STATE_PENSION_AGE < pension_start else f"{v_pos} left"
+    if config.start_age < STATE_PENSION_AGE < end_age:
         fig.add_vline(
-            x=65,
+            x=STATE_PENSION_AGE,
             line_width=1.5,
             line_dash="dash",
             line_color="gray",
-            annotation_text="Age 65 (State Pension)" if IS_AT else "Age 65 (AHV + P2)",
-            annotation_position=annotation_position,
+            annotation_text="Age 65 (P2)",
+            annotation_position=p2_pos,
+        )
+    if config.start_age < pension_start < end_age:
+        fig.add_vline(
+            x=pension_start,
+            line_width=1.5,
+            line_dash="dot",
+            line_color="darkorange",
+            annotation_text=f"Age {pension_start} (AHV)",
+            annotation_position=ahv_pos,
         )
 
 
@@ -1239,10 +1329,11 @@ def _render_kpis(
     median_total_withdrawals = float(np.median(np.sum(funded_total, axis=0)))
     median_total_withdrawals_real = float(np.median(np.sum(funded_total / cum_inf_t, axis=0)))
 
-    pre_65_mask = sim_ages < 65
-    post_65_mask = sim_ages >= 65
-    median_pre_65_nominal, median_pre_65_real = _period_outflow_medians(funded_total, cum_inf_t, pre_65_mask)
-    median_post_65_nominal, median_post_65_real = _period_outflow_medians(funded_total, cum_inf_t, post_65_mask)
+    pension_start = get_jurisdiction(config.country).pension_start_age(config)
+    pre_pension_mask = sim_ages < pension_start
+    post_pension_mask = sim_ages >= pension_start
+    median_pre_pension_nominal, median_pre_pension_real = _period_outflow_medians(funded_total, cum_inf_t, pre_pension_mask)
+    median_post_pension_nominal, median_post_pension_real = _period_outflow_medians(funded_total, cum_inf_t, post_pension_mask)
 
     # Row 2: Median Ending NW (Real vs Nominal)
     col_r2_1, col_r2_2 = st.columns(2)
@@ -1254,19 +1345,19 @@ def _render_kpis(
     col_r3_1.metric("Median Total Withdrawals (Real)", f"{median_total_withdrawals_real:,.0f} {CCY}", help="Total cumulative real purchasing power spent on living expenses and taxes over the full simulation period. Only amounts actually paid count: once a portfolio is depleted, its unpaid target expenses and taxes are excluded.")
     col_r3_2.metric("Median Total Withdrawals (Nominal)", f"{median_total_withdrawals:,.0f} {CCY}", help="Total cumulative nominal cash spent on living expenses and taxes over the full simulation period. Only amounts actually paid count: once a portfolio is depleted, its unpaid target expenses and taxes are excluded.")
 
-    # Row 4: Pre-AHV (<65) vs Post-65 (>=65) Outflows
+    # Row 4: Pre-Pension vs Post-Pension Outflows
     col_r4_1, col_r4_2 = st.columns(2)
-    pre_65_years_cnt = int(np.sum(pre_65_mask))
-    post_65_years_cnt = int(np.sum(post_65_mask))
+    pre_pension_years_cnt = int(np.sum(pre_pension_mask))
+    post_pension_years_cnt = int(np.sum(post_pension_mask))
     col_r4_1.metric(
-        f"{PRE_PENSION} Outflow (< Age 65, {pre_65_years_cnt}y)",
-        f"{median_pre_65_real:,.0f} {CCY}",
-        help=f"Median cumulative real (today's {CCY}) outflows paid for living expenses and taxes during the early retirement gap before age 65 ({pre_65_years_cnt} years; unpaid amounts of depleted portfolios excluded). Nominal: {median_pre_65_nominal:,.0f} {CCY}."
+        f"{PRE_PENSION} Outflow (< Age {pension_start}, {pre_pension_years_cnt}y)",
+        f"{median_pre_pension_real:,.0f} {CCY}",
+        help=f"Median cumulative real (today's {CCY}) outflows paid for living expenses and taxes during the early retirement gap before age {pension_start} ({pre_pension_years_cnt} years; unpaid amounts of depleted portfolios excluded). Nominal: {median_pre_pension_nominal:,.0f} {CCY}."
     )
     col_r4_2.metric(
-        f"Post-65 Outflow (Age 65+, {post_65_years_cnt}y)",
-        f"{median_post_65_real:,.0f} {CCY}",
-        help=f"Median cumulative real (today's {CCY}) outflows paid for living expenses and taxes from age 65 through end-of-life ({post_65_years_cnt} years; unpaid amounts of depleted portfolios excluded). Nominal: {median_post_65_nominal:,.0f} {CCY}."
+        f"Post-{pension_start} Outflow (Age {pension_start}+, {post_pension_years_cnt}y)",
+        f"{median_post_pension_real:,.0f} {CCY}",
+        help=f"Median cumulative real (today's {CCY}) outflows paid for living expenses and taxes from age {pension_start} through end-of-life ({post_pension_years_cnt} years; unpaid amounts of depleted portfolios excluded). Nominal: {median_post_pension_nominal:,.0f} {CCY}."
     )
 
 
@@ -1281,9 +1372,19 @@ def _render_wealth_and_survival_charts(
     percentiles: list[int],
     pct_labels: list[str],
     colors: list[str],
+    cum_inflation: np.ndarray,
     inf_adj_start_nw_trajectory: np.ndarray,
+    display_real: bool,
 ) -> None:
     net_worth_history = history['net_worth']
+    nw_plot = net_worth_history / cum_inflation.T if display_real else net_worth_history
+    unit_suffix = f"Today's {CCY}" if display_real else f"Nominal {CCY}"
+    start_ref_vals = (
+        np.full(len(sim_ages), float(history['initial_net_worth']), dtype=float)
+        if display_real
+        else inf_adj_start_nw_trajectory
+    )
+    start_ref_label = f"Start NW (Today's {CCY})" if display_real else "Inflation-Adj Start NW"
     simulation_years = np.arange(1, config.duration_years + 1)
     fig = go.Figure()
 
@@ -1300,7 +1401,7 @@ def _render_wealth_and_survival_charts(
 
         fig.add_trace(go.Scattergl(
             x=sim_ages,
-            y=net_worth_history[:, i],
+            y=nw_plot[:, i],
             customdata=custom_text,
             mode='lines',
             line=dict(color='#555555', width=0.5),
@@ -1312,7 +1413,7 @@ def _render_wealth_and_survival_charts(
 
     custom_text_pct = [f"Year N: {y}" for y in simulation_years]
     for p, label, c in zip(percentiles, pct_labels, colors):
-        p_vals = np.percentile(net_worth_history, p, axis=1)
+        p_vals = np.percentile(nw_plot, p, axis=1)
         fig.add_trace(go.Scatter(
             x=sim_ages,
             y=p_vals,
@@ -1325,15 +1426,21 @@ def _render_wealth_and_survival_charts(
 
     fig.add_trace(go.Scatter(
         x=sim_ages,
-        y=inf_adj_start_nw_trajectory,
+        y=start_ref_vals,
         mode='lines',
-        name='Inflation-Adj Start NW',
+        name=start_ref_label,
         line=dict(color='black', width=2, dash='dash'),
-        hovertemplate="<b>Inflation-Adj Start NW</b><br>Age: %{x}<br>Value: %{y:,.0f} " + CCY + "<extra></extra>",
+        hovertemplate="<b>" + start_ref_label + "</b><br>Age: %{x}<br>Value: %{y:,.0f} " + CCY + "<extra></extra>",
     ))
 
-    _apply_chart_layout(fig, yaxis_title=f"Net Worth ({CCY})", hovermode="closest")
-    st.subheader("Net Worth Trajectory", help="This chart displays the value of your assets over time.")
+    _apply_chart_layout(fig, yaxis_title=f"Net Worth ({unit_suffix})", hovermode="closest")
+    st.subheader(
+        "Net Worth Trajectory",
+        help=(
+            f"Displays the value of your assets over time in {'real purchasing power (each run deflated by its own cumulative CPI)' if display_real else 'future nominal ' + CCY_NAME}. "
+            "Switch between Real and Nominal using the Display Currency toggle at the top of the page."
+        ),
+    )
     st.plotly_chart(fig, width='stretch', key=f"{title}_net_worth")
 
     # Portfolio Survival by Age Chart (Kaplan-Meier style survival curve)
@@ -1364,7 +1471,7 @@ def _render_wealth_and_survival_charts(
         line=dict(color='royalblue', width=2.5, dash='dash'),
         hovertemplate=f"<b>Above Target ({success_pct:g}% Start NW)</b><br>Age: %{{x}}<br>Share: %{{y:.1f}}%<extra></extra>",
     ))
-    _add_age_65_vline(fig_surv, config, annotation_position="bottom left")
+    _add_pension_vlines(fig_surv, config, annotation_position="bottom left")
     _apply_chart_layout(
         fig_surv, yaxis_title="Share of Runs (%)", tickformat=".0f", yrange=[0, 102], hovermode="x unified"
     )
@@ -1397,15 +1504,33 @@ def _render_cashflow_and_tax_charts(
     funded_taxes: np.ndarray,
     cum_inflation: np.ndarray,
     median_cum_inflation: np.ndarray,
+    initial_withdrawal: float,
     inf_adj_start_withdrawal_trajectory: np.ndarray,
     ranked_paths: np.ndarray,
+    display_real: bool,
 ) -> None:
+    cum_inf_t = cum_inflation.T
+    unit_suffix = f"Today's {CCY}" if display_real else f"Nominal {CCY}"
+    start_wd_vals = (
+        np.full(len(sim_ages), initial_withdrawal, dtype=float)
+        if display_real
+        else inf_adj_start_withdrawal_trajectory
+    )
+    start_wd_label = "Start Withdrawal (Real)" if display_real else "Inflation-Adj Start"
+
+    def _scale(arr: np.ndarray) -> np.ndarray:
+        return arr / cum_inf_t if display_real else arr
+
     # Income Breakdown Chart
-    median_divs = np.median(history['income_dividends'], axis=1)
-    median_interest = np.median(history.get('income_interest', np.zeros_like(history['income_dividends'])), axis=1)
-    median_ahv = np.median(history['income_ahv'], axis=1)
-    median_expenses = np.median(funded_expenses, axis=1)
-    median_taxes = np.median(funded_taxes, axis=1)
+    exp_scaled = _scale(funded_expenses)
+    tax_scaled = _scale(funded_taxes)
+    median_divs = np.median(_scale(history['income_dividends']), axis=1)
+    median_interest = np.median(
+        _scale(history.get('income_interest', np.zeros_like(history['income_dividends']))), axis=1
+    )
+    median_ahv = np.median(_scale(history['income_ahv']), axis=1)
+    median_expenses = np.median(exp_scaled, axis=1)
+    median_taxes = np.median(tax_scaled, axis=1)
     capital_sold = np.maximum(0, median_expenses + median_taxes - median_divs - median_interest - median_ahv)
 
     fig_income = go.Figure()
@@ -1413,9 +1538,15 @@ def _render_cashflow_and_tax_charts(
     fig_income.add_trace(go.Bar(x=sim_ages, y=median_interest, name='Cash Interest', marker_color='teal'))
     fig_income.add_trace(go.Bar(x=sim_ages, y=median_ahv, name=PENSION_LABEL, marker_color='orange'))
     fig_income.add_trace(go.Bar(x=sim_ages, y=capital_sold, name='Capital Sold', marker_color='red'))
-    fig_income.add_trace(go.Scatter(x=sim_ages, y=inf_adj_start_withdrawal_trajectory, mode='lines', name='Inflation-Adj Start', line=dict(color='forestgreen', width=2.5)))
-    _apply_chart_layout(fig_income, yaxis_title=f"Amount ({CCY})", barmode='stack')
-    st.subheader("Income vs Required Cash", help="This chart displays the median cash flows across all simulated portfolio paths for each year (Dividends, " + CCY + " Cash Interest, " + PENSION_LABEL + ", and Capital Sold), along with the inflation-adjusted starting withdrawal trajectory.")
+    fig_income.add_trace(go.Scatter(x=sim_ages, y=start_wd_vals, mode='lines', name=start_wd_label, line=dict(color='forestgreen', width=2.5)))
+    _apply_chart_layout(fig_income, yaxis_title=f"Amount ({unit_suffix})", barmode='stack')
+    st.subheader(
+        "Income vs Required Cash",
+        help=(
+            f"Displays the median cash flows across all simulated portfolio paths for each year in {unit_suffix} "
+            f"(Dividends, {CCY} Cash Interest, {PENSION_LABEL}, and Capital Sold), along with the starting withdrawal reference."
+        ),
+    )
     st.plotly_chart(fig_income, width='stretch', key=f"{title}_income")
 
     # Annual Withdrawal Breakdown Chart
@@ -1426,18 +1557,23 @@ def _render_cashflow_and_tax_charts(
         bad_idx = int(ranked_paths[int(round(0.05 * (int(config.num_runs) - 1)))])
         bad_label = '5th Pct'
 
-    cpi_scale_to_median = median_cum_inflation / cum_inflation[bad_idx, :]
-    bad_expenses = funded_expenses[:, bad_idx] * cpi_scale_to_median
-    bad_taxes = funded_taxes[:, bad_idx] * cpi_scale_to_median
+    if display_real:
+        bad_expenses = exp_scaled[:, bad_idx]
+        bad_taxes = tax_scaled[:, bad_idx]
+    else:
+        cpi_scale_to_median = median_cum_inflation / cum_inflation[bad_idx, :]
+        bad_expenses = funded_expenses[:, bad_idx] * cpi_scale_to_median
+        bad_taxes = funded_taxes[:, bad_idx] * cpi_scale_to_median
 
-    components = dict(history.get("tax_components", {}))
-    if components:
-        residual = history['taxes_paid'] - sum(components.values())
-        if np.any(np.abs(residual) > 0.5):
-            components["capital_withdrawal_tax"] = residual
+    raw_components = history.get("tax_components", {})
+    components = {name: _scale(vals) for name, vals in raw_components.items()}
+    if raw_components:
+        raw_residual = np.maximum(0.0, history['taxes_paid'] - sum(raw_components.values()))
+        if np.any(raw_residual > 0.5):
+            components["capital_withdrawal_tax"] = _scale(raw_residual)
     # Split the median total by each component's average share across runs, so the breakdown always
     # sums to the bar (separate medians do not sum under Austria's all-or-nothing Regelbesteuerung).
-    total_by_year = sum(components.values()) if components else np.zeros_like(history['taxes_paid'])
+    total_by_year = sum(components.values()) if components else np.zeros_like(tax_scaled)
     total_sum = np.sum(total_by_year, axis=1)
     component_lines = [
         (
@@ -1465,15 +1601,14 @@ def _render_cashflow_and_tax_charts(
         ),
         go.Scatter(name=f'Living Expenses ({bad_label})', x=sim_ages, y=bad_expenses, mode='lines', stackgroup='bad', fill='none', line=dict(color='navy', width=2.5, dash='dash')),
         go.Scatter(name=f'Taxes Paid ({bad_label})', x=sim_ages, y=bad_taxes, mode='lines', stackgroup='bad', fill='none', line=dict(color='darkred', width=2.5, dash='dot')),
-        go.Scatter(name='Inflation-Adj Start', x=sim_ages, y=inf_adj_start_withdrawal_trajectory, mode='lines', line=dict(color='forestgreen', width=2.5)),
+        go.Scatter(name=start_wd_label, x=sim_ages, y=start_wd_vals, mode='lines', line=dict(color='forestgreen', width=2.5)),
     ])
-    _apply_chart_layout(fig_withdrawal, yaxis_title=f"Annual Withdrawal ({CCY})", barmode='stack')
+    _apply_chart_layout(fig_withdrawal, yaxis_title=f"Annual Withdrawal ({unit_suffix})", barmode='stack')
     st.subheader(
         "Annual Withdrawal Breakdown",
         help=(
-            "This stacked chart displays the median (50th Pct, bars) and bad-case path "
-            f"({bad_label}, stacked lines from the worst/5th-percentile outcome path re-expressed on the median CPI scale) "
-            "annual funded withdrawals (living expenses and taxes paid) over time, along with the inflation-adjusted starting withdrawal reference line. "
+            f"Displays the median (50th Pct, bars) and bad-case path ({bad_label}, stacked lines) annual funded withdrawals "
+            f"(living expenses and taxes paid) in {unit_suffix}, along with the starting withdrawal reference line. "
             "Hover the taxes bar for its breakdown: the median total split by each tax component's average share across runs."
         ),
     )
@@ -1512,7 +1647,7 @@ def _render_cashflow_and_tax_charts(
         line=dict(color='royalblue', width=3),
         hovertemplate="<b>Average Income Tax Rate (50th Pct)</b><br>Age: %{x}<br>Rate: %{y:.1f}%<extra></extra>",
     ))
-    _add_age_65_vline(fig_tr, config, annotation_position="top left" if 65 - config.start_age >= 8 else "top right")
+    _add_pension_vlines(fig_tr, config, annotation_position="top left" if 65 - config.start_age >= 8 else "top right")
     max_tr_val = max(5.0, float(np.max(eff_tr_median)), float(np.max(inc_tr_median)))
     _apply_chart_layout(fig_tr, yaxis_title="Tax Rate (%)", tickformat=".1f", yrange=[0, min(100.0, max_tr_val * 1.15)])
     st.subheader(
@@ -1538,10 +1673,12 @@ def _render_cashflow_and_tax_charts(
     st.plotly_chart(fig_tr, width='stretch', key=f"{title}_tax_rate")
 
     # Asset Allocation Development Chart
-    median_assets_by_class = np.median(history['liquid_assets_by_class'], axis=1)
+    by_class = history['liquid_assets_by_class']
+    by_class_scaled = by_class / cum_inf_t[:, :, None] if display_real else by_class
+    median_assets_by_class = np.median(by_class_scaled, axis=1)
     p2_hist = history['pillar_2'] if 'pillar_2' in history else np.zeros((len(sim_ages), 1))
     p3a_hist = history['pillar_3a'] if 'pillar_3a' in history else np.zeros((len(sim_ages), 1))
-    median_pensions = np.median(p2_hist + p3a_hist, axis=1)
+    median_pensions = np.median(_scale(p2_hist + p3a_hist), axis=1)
 
     fig_alloc = go.Figure()
     all_series = [
@@ -1563,11 +1700,11 @@ def _render_cashflow_and_tax_charts(
                 line=dict(width=0.5),
                 marker=dict(color=color),
             ))
-    _apply_chart_layout(fig_alloc, yaxis_title=f"Asset Value ({CCY})")
+    _apply_chart_layout(fig_alloc, yaxis_title=f"Asset Value ({unit_suffix})")
     st.subheader(
         "Asset Allocation Development",
         help=(
-            "This stacked chart visualizes the median nominal balance of all asset categories (taxable liquid investments"
+            f"Visualizes the median balance in {unit_suffix} of all asset categories (taxable liquid investments"
             + ("" if IS_AT else " and combined Pillar 2 & 3a pensions")
             + ") over time, showing how your net worth breakdown glides and rebalances throughout retirement."
         ),
@@ -1746,6 +1883,7 @@ def render_results(
     hist_eff_caption: str = "",
     safe_result: SafeSpendingResult | None = None,
     hist_eff_stats: dict[str, float] | None = None,
+    display_real: bool = True,
 ):
     proxy_suffix = f" ({SWISS_PROXY_NOTE})" if IS_AT else ""
     header_tooltips = {
@@ -1825,7 +1963,7 @@ def render_results(
 
     _render_wealth_and_survival_charts(
         history, config, title, inflation_matrix, success_pct, is_historic_backtest,
-        sim_ages, percentiles, pct_labels, colors, inf_adj_start_nw_trajectory,
+        sim_ages, percentiles, pct_labels, colors, cum_inflation, inf_adj_start_nw_trajectory, display_real,
     )
 
     outcomes = classify_path_outcomes(history, inflation_matrix, success_pct)
@@ -1834,7 +1972,7 @@ def render_results(
     _render_cashflow_and_tax_charts(
         history, config, title, is_historic_backtest, sim_ages, percentiles, pct_labels, colors,
         funded_expenses, funded_taxes, cum_inflation, median_cum_inflation,
-        inf_adj_start_withdrawal_trajectory, ranked_paths,
+        initial_withdrawal, inf_adj_start_withdrawal_trajectory, ranked_paths, display_real,
     )
     _render_cohort_tables(
         history, config, title, inflation_matrix, success_pct, is_historic_backtest,
@@ -1937,13 +2075,204 @@ def render_year_0_taxes(config: SimConfig) -> None:
             )
 
 
-# Same starting wealth for every method, so it is shown once above the Year-0 Taxes row.
-st.markdown(f"**Nominal Starting NW:** {history_hist['initial_net_worth']:,.0f} {CCY}")
+def render_year_inspector(
+    engines: dict[str, tuple[dict, SimConfig, np.ndarray, bool]],
+    success_pct: float,
+    display_real: bool,
+) -> None:
+    """Full-width Year-by-Year Inspector for a single concrete simulation path or historical cohort."""
+    st.divider()
+    unit_label = f"Today's {CCY}" if display_real else f"Nominal {CCY}"
+    st.subheader(
+        "Year-by-Year Path Inspector",
+        help=(
+            f"Inspect a single concrete historical cohort or stochastic run year by year in {unit_label} "
+            "(follows the Display Currency toggle at the top of the page): starting wealth, inflows, living expenses, "
+            "tax breakdown, portfolio fees, ending balances, withdrawal rate, and watermark/depletion status."
+        ),
+    )
+    ctrl_1, ctrl_2, ctrl_3 = st.columns([1.2, 1.4, 1.4])
+    engine_name = ctrl_1.selectbox(
+        "Simulation Engine",
+        list(engines),
+        key="inspector_engine",
+    )
+    history, config, inflation_matrix, is_historic = engines[engine_name]
+    outcomes = classify_path_outcomes(history, inflation_matrix, success_pct)
+    ranked = worst_path_order(history, inflation_matrix, success_pct, outcomes=outcomes)
+    reps = representative_path_indices(history, inflation_matrix, success_pct, outcomes=outcomes, ranked_paths=ranked)
+
+    preset_map = {
+        "Worst Path": "worst",
+        "Weak (10th Pct Final Real NW)": "p10",
+        "Median (50th Pct Final Real NW)": "p50",
+        "Strong (90th Pct Final Real NW)": "p90",
+        "Best Path": "best",
+        "Custom Cohort / Run": None,
+    }
+    preset = ctrl_2.selectbox(
+        "Path Preset",
+        list(preset_map),
+        index=2,
+        key="inspector_preset",
+    )
+    num_runs = int(config.num_runs)
+
+    def _path_label(idx: int) -> str:
+        if is_historic:
+            y0 = int(HISTORIC_YEARS[idx])
+            return f"Cohort {y0} - {y0 + config.duration_years - 1}"
+        return f"Run {idx + 1}"
+
+    if preset_map[preset] is None:
+        all_labels = [_path_label(i) for i in range(num_runs)]
+        chosen_label = ctrl_3.selectbox(
+            "Select Cohort" if is_historic else "Select Run",
+            all_labels,
+            key=f"inspector_custom_{engine_name}_{num_runs}_{config.duration_years}",
+        )
+        run_idx = all_labels.index(chosen_label)
+    else:
+        run_idx = reps[preset_map[preset]]
+        ctrl_3.text_input(
+            "Selected Path",
+            value=_path_label(run_idx),
+            disabled=True,
+            key=f"inspector_resolved_{engine_name}_{preset}_{run_idx}_{config.duration_years}",
+        )
+
+    start_cal_year = int(HISTORIC_YEARS[run_idx]) if is_historic else None
+    stmt = path_year_statement(
+        history,
+        inflation_matrix,
+        run_idx,
+        config.start_age,
+        real=display_real,
+        start_calendar_year=start_cal_year,
+    )
+    cum_cpi_end = float(cumulative_inflation(inflation_matrix)[run_idx, -1])
+    eff_tr_run = float(effective_tax_rate(history, inflation_matrix)[run_idx]) * 100.0
+    min_real_run = float(min_real_net_worth(history["net_worth"], inflation_matrix)[run_idx])
+    final_nw_run = float(stmt["end_nw"][-1])
+
+    m1, m2, m3, m4, m5 = st.columns(5)
+    m1.metric("Path", _path_label(run_idx))
+    m2.metric("Outcome", str(outcomes[run_idx]))
+    m3.metric(f"Final NW ({'Real' if display_real else 'Nominal'})", f"{final_nw_run:,.0f} {CCY}")
+    m4.metric("Min NW (Real)", f"{min_real_run:,.0f} {CCY}")
+    m5.metric(
+        "Lifetime Effective Tax Rate",
+        f"{eff_tr_run:.1f}%",
+        help=f"Cumulative price level at horizon for this path: {cum_cpi_end:.2f}× ({(cum_cpi_end - 1.0) * 100:+.0f}% total CPI).",
+    )
+
+    year_col_name = "Calendar Yr" if is_historic else "Year"
+    cols: dict[str, np.ndarray] = {
+        "Age": stmt["age"],
+        year_col_name: stmt["year"],
+        "CPI (%)": stmt["inflation_pct"],
+        "Start NW": stmt["start_nw"],
+        "Dividends": stmt["dividends"],
+        "Interest": stmt["interest"],
+        PENSION_LABEL: stmt["pension"],
+        "Expenses": stmt["expenses"],
+    }
+    if np.any(stmt["unfunded_deficit"] > 0.5):
+        cols["Unfunded"] = stmt["unfunded_deficit"]
+
+    tax_col_defs = (
+        ("tax_income_tax", "Income Tax"),
+        ("tax_kest", "KESt"),
+        ("tax_wealth_tax", "Wealth Tax"),
+        ("tax_ahv_contributions", "AHV Contrib"),
+        ("tax_health_insurance", "Health Ins."),
+        ("tax_us_withholding_tax", "US WHT"),
+        ("tax_capital_withdrawal_tax", "Cap. W/D Tax"),
+    )
+    for key, label in tax_col_defs:
+        if key in stmt and np.any(np.abs(stmt[key]) > 0.5):
+            cols[label] = stmt[key]
+    cols["Total Taxes"] = stmt["taxes"]
+    if np.any(stmt["fees"] > 0.5):
+        cols["Fees (TER)"] = stmt["fees"]
+    if np.any(stmt["pensions_end"] > 0.5) or (not IS_AT and (config.initial_pillar_2 > 0 or any(config.initial_pillar_3a_accounts))):
+        cols["Liquid End"] = stmt["liquid_end"]
+        cols["Pillar 2 & 3a"] = stmt["pensions_end"]
+    cols["End NW"] = stmt["end_nw"]
+    cols["WR (%)"] = stmt["withdrawal_rate_pct"]
+    cols["Eff. Tax (%)"] = stmt["effective_tax_rate_pct"]
+    cols["Status"] = stmt["status"]
+
+    money_fmt = f"%,.0f {CCY}"
+    money_cols = {
+        "Start NW", "Dividends", "Interest", PENSION_LABEL, "Expenses", "Unfunded",
+        "Income Tax", "KESt", "Wealth Tax", "AHV Contrib", "Health Ins.", "US WHT",
+        "Cap. W/D Tax", "Total Taxes", "Fees (TER)", "Liquid End", "Pillar 2 & 3a", "End NW",
+    }
+    col_cfg: dict = {
+        "Age": st.column_config.NumberColumn("Age", format="%d"),
+        year_col_name: st.column_config.NumberColumn(year_col_name, format="%d"),
+        "CPI (%)": st.column_config.NumberColumn("CPI (%)", format="%+.1f%%"),
+        "WR (%)": st.column_config.NumberColumn("WR (%)", format="%.2f%%"),
+        "Eff. Tax (%)": st.column_config.NumberColumn("Eff. Tax (%)", format="%.1f%%"),
+        "Status": st.column_config.TextColumn("Status"),
+    }
+    for name in cols:
+        if name in money_cols:
+            col_cfg[name] = st.column_config.NumberColumn(name, format=money_fmt)
+    col_cfg["Total Taxes"] = st.column_config.NumberColumn(
+        "Total Taxes",
+        format=money_fmt,
+        help="Total funded taxes and mandatory contributions actually paid in the year (excludes unpaid tax in depleted years; individual tax component columns show assessed amounts).",
+    )
+    if "Fees (TER)" in col_cfg:
+        col_cfg["Fees (TER)"] = st.column_config.NumberColumn(
+            "Fees (TER)",
+            format=money_fmt,
+            help="Ongoing annual portfolio fee drag (TER / custody) deducted internally from non-cash investments and locked pensions.",
+        )
+
+    st.dataframe(
+        pd.DataFrame(cols),
+        column_config=col_cfg,
+        hide_index=True,
+        width="stretch",
+        key=f"year_inspector_{engine_name}_{run_idx}_{display_real}",
+    )
+
+
+# Same starting wealth for every method, shown alongside the global Real / Nominal display toggle.
+top_left, top_right = st.columns([1.2, 1.8])
+top_left.markdown(f"**Starting NW:** {history_hist['initial_net_worth']:,.0f} {CCY}")
+display_currency_mode = top_right.radio(
+    "Display Currency",
+    ["Real (Today's money)", "Nominal (Future money)"],
+    index=0,
+    horizontal=True,
+    key="display_currency_mode",
+    help=(
+        f"- Real (Today's {CCY}): deflates every simulation path by its own realized cumulative {CPI_NAME} inflation "
+        "so charts and the Year-by-Year Inspector show true purchasing power.\n"
+        f"- Nominal (Future {CCY}): unadjusted future {CCY_NAME}."
+    ),
+)
+display_real = display_currency_mode.startswith("Real")
+
 render_year_0_taxes(config_hist)
 col_hist, col_boot, col_mc = st.columns(3)
 with col_hist:
-    render_results(history_hist, config_hist, "Historic Backtesting", hist_inflation_matrix, success_pct, hist_eff_caption, safe_hist, hist_eff_stats)
+    render_results(history_hist, config_hist, "Historic Backtesting", hist_inflation_matrix, success_pct, hist_eff_caption, safe_hist, hist_eff_stats, display_real=display_real)
 with col_boot:
-    render_results(history_boot, config_boot, "Historic Bootstrapping", boot_inflation_matrix, success_pct, hist_eff_caption, safe_boot)
+    render_results(history_boot, config_boot, "Historic Bootstrapping", boot_inflation_matrix, success_pct, hist_eff_caption, safe_boot, display_real=display_real)
 with col_mc:
-    render_results(history_mc, config_mc, "Monte Carlo", mc_inflation_matrix, success_pct, hist_eff_caption, safe_mc)
+    render_results(history_mc, config_mc, "Monte Carlo", mc_inflation_matrix, success_pct, hist_eff_caption, safe_mc, display_real=display_real)
+
+render_year_inspector(
+    {
+        "Historic Backtesting": (history_hist, config_hist, hist_inflation_matrix, True),
+        "Historic Bootstrapping": (history_boot, config_boot, boot_inflation_matrix, False),
+        "Monte Carlo": (history_mc, config_mc, mc_inflation_matrix, False),
+    },
+    success_pct,
+    display_real=display_real,
+)

@@ -9,6 +9,8 @@ from .jurisdiction import (
     year_0_tax_assessment,
 )
 from .tax_engine import (
+    AHV_MAX_CLAIMING_AGE,
+    AHV_MIN_CLAIMING_AGE,
     US_DIVIDEND_WITHHOLDING_RATE,
     ZURICH_CANTONAL_MULTIPLIER,
     ZURICH_CITY_MUNICIPAL_MULTIPLIER,
@@ -68,9 +70,18 @@ class SimConfig:
     
     # Expenses & Income
     annual_base_expenses: float = 0.0
-    # Monthly gross state pension from age 65 in today's money: AHV in CH (paid 12x/yr), the
-    # ASVG state pension in AT (paid 14x/yr, see COUNTRY_DEFAULTS[country].pension_payments_per_year).
+    # Monthly gross state pension at age 65 in today's money: AHV in CH (paid 13x/yr incl. 13th AHV
+    # and adjusted if claimed early/late via `ahv_claiming_age`), ASVG state pension in AT (paid 14x/yr).
     monthly_ahv_pension: float = 0.0
+    # CH only: age at which AHV pension is claimed (63–70, reference age 65; Art. 39–40 AHVG).
+    # Early claiming (-6.8%/yr) or deferral (+5.2%..+31.5%) scales `monthly_ahv_pension` for life.
+    # Non-worker AHV contributions still run until reference age 65. Ignored in AT.
+    ahv_claiming_age: int = STATE_PENSION_AGE
+
+    # Annual portfolio fee drag (ETF TER + brokerage custody fee, e.g. 0.002 = 0.20%/yr).
+    # Deducted monthly from non-cash investment sleeves (US/Non-US Stocks, Gold, Bitcoin) and
+    # locked Pillar 2 / 3a funds; Cash is exempt.
+    annual_fee_rate: float = 0.0
     
     # Taxes (Steuerfuss). Defaults are Canton Zurich 2026 (0.95) + City of Zurich (1.19).
     cantonal_multiplier: float = ZURICH_CANTONAL_MULTIPLIER
@@ -129,10 +140,16 @@ class SimConfig:
         if self.cash_rate is None:
             self.cash_rate = defaults.cash_rate
 
-        for int_name in ("num_runs", "duration_years", "start_age", "tent_duration_years", "seed"):
+        for int_name in ("num_runs", "duration_years", "start_age", "tent_duration_years", "seed", "ahv_claiming_age"):
             val = getattr(self, int_name)
             if isinstance(val, bool) or not isinstance(val, (int, np.integer)):
                 raise ValueError(f"{int_name} ({val!r}) must be an integer.")
+
+        if not (AHV_MIN_CLAIMING_AGE <= self.ahv_claiming_age <= AHV_MAX_CLAIMING_AGE):
+            raise ValueError(
+                f"ahv_claiming_age ({self.ahv_claiming_age}) must be between "
+                f"{AHV_MIN_CLAIMING_AGE} and {AHV_MAX_CLAIMING_AGE}."
+            )
 
         if self.num_runs <= 0 or self.duration_years <= 0:
             raise ValueError(f"num_runs ({self.num_runs}) and duration_years ({self.duration_years}) must be positive integers.")
@@ -174,6 +191,7 @@ class SimConfig:
             self.health_insurance_monthly,
             self.health_insurance_real_growth,
             self.us_dividend_withholding_rate,
+            self.annual_fee_rate,
             *self.initial_pillar_3a_accounts,
         )
         if not all(np.isfinite(x) for x in float_fields):
@@ -258,6 +276,8 @@ class SimConfig:
             )
         if not isinstance(self.us_withholding_credit, (bool, np.bool_)):
             raise ValueError(f"us_withholding_credit ({self.us_withholding_credit!r}) must be a bool.")
+        if not (0.0 <= self.annual_fee_rate < 1.0):
+            raise ValueError(f"annual_fee_rate ({self.annual_fee_rate}) must be in [0, 1).")
 
     @property
     def initial_net_worth(self) -> float:
@@ -635,8 +655,10 @@ def run_simulation(config: SimConfig, return_matrix: np.ndarray, inflation_matri
     
     jurisdiction = get_jurisdiction(config.country)
     pension_payments_per_year = jurisdiction.defaults.pension_payments_per_year
-    # Monthly cash credit of the state pension (14 payments/yr are spread over 12 months).
-    monthly_pension_credit = config.monthly_ahv_pension * (pension_payments_per_year / 12)
+    pension_start_age = jurisdiction.pension_start_age(config)
+    effective_monthly_pension = jurisdiction.effective_monthly_pension(config)
+    # Monthly cash credit of the state pension (13 payments/yr in CH, 14 in AT spread over 12 months).
+    monthly_pension_credit = effective_monthly_pension * (pension_payments_per_year / 12)
 
     # Target weights only change at year boundaries (Cash Tent glidepath), and each
     # evaluation re-runs the Year 0 tax estimate, so compute them once per year.
@@ -680,6 +702,7 @@ def run_simulation(config: SimConfig, return_matrix: np.ndarray, inflation_matri
     history_pillar_3a = np.zeros((duration_years, num_runs))
     history_taxes = np.zeros((duration_years, num_runs))
     history_expenses = np.zeros((duration_years, num_runs))
+    history_fees = np.zeros((duration_years, num_runs))
     history_income_divs = np.zeros((duration_years, num_runs))
     history_income_interest = np.zeros((duration_years, num_runs))
     history_income_ahv = np.zeros((duration_years, num_runs))
@@ -702,6 +725,7 @@ def run_simulation(config: SimConfig, return_matrix: np.ndarray, inflation_matri
     vanguard_prev_expenses = np.full(num_runs, init_vanguard_exp, dtype=float)
     vanguard_prev_inflation = np.ones(num_runs, dtype=float)
     capital_withdrawal_tax_this_year = np.zeros(num_runs)
+    fees_this_year = np.zeros(num_runs)
 
     # Hoist loop-invariant constants outside the monthly simulation loop
     total_stocks = config.alloc_us_stocks + config.alloc_non_us_stocks
@@ -711,6 +735,8 @@ def run_simulation(config: SimConfig, return_matrix: np.ndarray, inflation_matri
     else:
         weight_us, weight_non_us = 0.5, 0.5
     penalty_monthly = (1.05) ** (1.0 / 12.0) - 1.0
+    monthly_fee_factor = (1.0 - config.annual_fee_rate) ** (1.0 / 12.0) if config.annual_fee_rate > 0.0 else 1.0
+    monthly_fee_frac = 1.0 - monthly_fee_factor
     
     for m in range(duration_months):
         year = m // 12
@@ -729,6 +755,7 @@ def run_simulation(config: SimConfig, return_matrix: np.ndarray, inflation_matri
         # 1. Start-of-Year Pension Liquidations (Month 0, evaluated at start-of-year bracket_factors)
         if month_of_year == 0:
             realized_gains_this_year.fill(0.0)
+            fees_this_year.fill(0.0)
             liquidation = jurisdiction.liquidate_pensions(config, pillar_2, pillar_3a, current_age, bracket_factors)
             # Tax deducted at source, tracked for the annual history log
             capital_withdrawal_tax_this_year = liquidation.tax
@@ -786,9 +813,22 @@ def run_simulation(config: SimConfig, return_matrix: np.ndarray, inflation_matri
         returns_to_apply = np.where(liquid_assets > 0, monthly_returns, penalty_monthly)
         returns_to_apply = np.maximum(-1.0, returns_to_apply)
         liquid_assets *= (1 + returns_to_apply)
-        
-        # 4. Monthly State Pension Addition (AHV in CH)
-        if current_age >= STATE_PENSION_AGE:
+
+        # Apply ongoing portfolio fee drag (TER / custody) to invested non-cash sleeves and
+        # locked pension funds (Cash is exempt; cost basis is unchanged as TER is internal to NAV).
+        if monthly_fee_frac > 0.0:
+            fees_this_year += pillar_2 * monthly_fee_frac
+            pillar_2 *= monthly_fee_factor
+            for p3a in pillar_3a:
+                fees_this_year += p3a * monthly_fee_frac
+                p3a *= monthly_fee_factor
+            non_cash = liquid_assets[:, NON_CASH_ASSETS]
+            pos_non_cash = np.maximum(0.0, non_cash)
+            fees_this_year += np.sum(pos_non_cash, axis=1) * monthly_fee_frac
+            liquid_assets[:, NON_CASH_ASSETS] = np.where(non_cash > 0.0, non_cash * monthly_fee_factor, non_cash)
+
+        # 4. Monthly State Pension Addition (AHV in CH, ASVG in AT)
+        if current_age >= pension_start_age:
             liquid_assets[:, 2] += monthly_pension_credit * inflation_factors  # Add directly to Cash
         # Cash is held at cost: interest, pension credits and debt never create capital gains.
         cost_basis[:, ASSET_CASH] = liquid_assets[:, ASSET_CASH]
@@ -848,8 +888,8 @@ def run_simulation(config: SimConfig, return_matrix: np.ndarray, inflation_matri
             )
                                             
             annual_ahv_received = np.where(
-                current_age >= STATE_PENSION_AGE,
-                pension_payments_per_year * config.monthly_ahv_pension * inflation_factors,
+                current_age >= pension_start_age,
+                pension_payments_per_year * effective_monthly_pension * inflation_factors,
                 0.0,
             )
             
@@ -1016,6 +1056,7 @@ def run_simulation(config: SimConfig, return_matrix: np.ndarray, inflation_matri
                     history_tax_details[detail] = np.zeros((duration_years, num_runs))
                 history_tax_details[detail][year, :] = values
             history_expenses[year, :] = current_expenses
+            history_fees[year, :] = fees_this_year
             history_income_divs[year, :] = dividends
             history_income_interest[year, :] = interest
             history_income_ahv[year, :] = annual_ahv_received
@@ -1034,6 +1075,7 @@ def run_simulation(config: SimConfig, return_matrix: np.ndarray, inflation_matri
         'pillar_3a': history_pillar_3a,
         'taxes_paid': history_taxes,
         'expenses_paid': history_expenses,
+        'fees_paid': history_fees,
         'income_dividends': history_income_divs,
         'income_interest': history_income_interest,
         'income_ahv': history_income_ahv,

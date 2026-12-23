@@ -53,7 +53,7 @@ def _config(**overrides) -> SimConfig:
 def test_country_defaults_and_registry():
     assert SUPPORTED_COUNTRIES == ("CH", "AT")
     ch = COUNTRY_DEFAULTS["CH"]
-    assert (ch.currency, ch.pension_payments_per_year, ch.bracket_indexation, ch.cash_rate) == ("CHF", 12, 1.0, 0.01)
+    assert (ch.currency, ch.pension_payments_per_year, ch.bracket_indexation, ch.cash_rate) == ("CHF", 13, 1.0, 0.01)
     assert isinstance(get_jurisdiction("CH"), Switzerland)
     assert get_jurisdiction("CH").defaults is ch
 
@@ -331,3 +331,45 @@ def test_da1_credit_never_makes_income_tax_negative():
     assert np.all(taxes.components["income_tax"] >= 0.0)
     np.testing.assert_allclose(taxes.components["income_tax"], 0.0, atol=1e-9)
     assert np.all(taxes.details["foreign_tax_credit"] >= 0.0)
+
+
+def test_early_ahv_claiming_still_pays_non_worker_ahv_with_20x_pension_base():
+    ch = Switzerland()
+    cfg = _config(start_age=63, ahv_claiming_age=63, monthly_ahv_pension=2_000.0, us_dividend_withholding_rate=0.0)
+    assert ch.pension_start_age(cfg) == 63
+    assert ch.effective_monthly_pension(cfg) == pytest.approx(2_000.0 * 0.864)
+    annual_early_pension = 13.0 * 2_000.0 * 0.864
+
+    taxes = ch.assess_annual_taxes(
+        cfg,
+        current_age=63,
+        total_liquid_end=np.array([500_000.0]),
+        current_expenses=np.array([50_000.0]),
+        dividends=np.array([0.0]),
+        interest=np.array([0.0]),
+        annual_pension=np.array([annual_early_pension]),
+        bracket_factors=np.ones(1),
+    )
+    expected_ahv = calculate_ahv_non_worker(450_000.0, annual_early_pension)
+    assert expected_ahv > calculate_ahv_non_worker(450_000.0, 0.0)
+    assert taxes.components["ahv_contributions"][0] == pytest.approx(expected_ahv)
+
+    # Year-0 estimate at start_age=63 includes the early AHV pension and 20x non-worker AHV.
+    y0 = estimate_year_0_tax_breakdown(_config(start_age=63, ahv_claiming_age=63, initial_pillar_2=0.0, initial_pillar_3a_accounts=[], rebalance_strategy="Yearly", us_dividend_withholding_rate=0.0))
+    assert y0.components["ahv_contributions"][0] == pytest.approx(
+        calculate_ahv_non_worker(1_500_000.0 - 70_000.0, annual_early_pension)
+    )
+
+
+def test_deferred_ahv_stops_non_worker_contributions_at_65_and_austria_ignores_claiming_age():
+    ch = Switzerland()
+    cfg_ch = _config(start_age=65, ahv_claiming_age=70, monthly_ahv_pension=2_000.0)
+    assert ch.pension_start_age(cfg_ch) == 70
+    assert ch.effective_monthly_pension(cfg_ch) == pytest.approx(2_000.0 * 1.315)
+    y0_ch = estimate_year_0_tax_breakdown(cfg_ch)
+    assert y0_ch.components["ahv_contributions"][0] == 0.0
+
+    at = get_jurisdiction("AT")
+    cfg_at = _config(country="AT", initial_pillar_2=0.0, initial_pillar_3a_accounts=[], ahv_claiming_age=70, monthly_ahv_pension=2_000.0)
+    assert at.pension_start_age(cfg_at) == STATE_PENSION_AGE
+    assert at.effective_monthly_pension(cfg_at) == pytest.approx(2_000.0)

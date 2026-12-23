@@ -22,7 +22,9 @@ from src.metrics import (
     format_shortfall_label,
     funded_outflows,
     min_real_net_worth,
+    path_year_statement,
     real_final_net_worth,
+    representative_path_indices,
     summarize_failure_timing,
     worst_path_order,
     years_in_shortfall,
@@ -387,3 +389,65 @@ def test_annual_effective_and_income_tax_rates():
     }
     np.testing.assert_array_equal(annual_effective_tax_rate(unfunded), [[0.0]])
     np.testing.assert_array_equal(effective_tax_rate(unfunded, np.zeros((1, 1))), [0.0])
+
+
+def test_representative_path_indices_and_year_statement():
+    history, inf = _severity_history()
+    reps = representative_path_indices(history, inf, 50.0)
+    # Run 1 depleted earliest (Yr 2) -> worst; Run 4 ends highest (90) -> best.
+    assert reps["worst"] == 1
+    assert reps["best"] == 4
+    assert reps["p10"] in range(7) and reps["p50"] in range(7) and reps["p90"] in range(7)
+
+    # Full single-path statement in real vs nominal mode with inflation, taxes, fees, and status transitions.
+    stmt_hist = {
+        "initial_net_worth": 1_000.0,
+        "net_worth": np.array([[990.0], [-20.0]]),
+        "liquid_assets": np.array([[890.0], [-20.0]]),
+        "pillar_2": np.array([[100.0], [0.0]]),
+        "pillar_3a": np.array([[0.0], [0.0]]),
+        "expenses_paid": np.array([[100.0], [110.0]]),
+        "taxes_paid": np.array([[22.0], [15.0]]),
+        "unfunded_deficit": np.array([[0.0], [50.0]]),
+        "fees_paid": np.array([[5.5], [0.0]]),
+        "income_dividends": np.array([[11.0], [0.0]]),
+        "income_interest": np.array([[2.2], [0.0]]),
+        "income_ahv": np.array([[0.0], [33.0]]),
+        "below_watermark": np.array([[True], [True]]),
+        "tax_components": {
+            "income_tax": np.array([[11.0], [5.0]]),
+            "wealth_tax": np.array([[5.5], [0.0]]),
+        },
+    }
+    inf2 = np.array([[0.10, 0.10]])  # cum CPI: [1.10, 1.21]
+
+    real_s = path_year_statement(stmt_hist, inf2, 0, start_age=64, real=True, start_calendar_year=1966)
+    nom_s = path_year_statement(stmt_hist, inf2, 0, start_age=64, real=False)
+
+    assert list(real_s["age"]) == [64, 65]
+    assert list(real_s["year"]) == [1966, 1967]
+    assert list(nom_s["year"]) == [1, 2]
+    assert list(real_s["status"]) == ["Below Watermark", "Depleted"]
+    # Real continuity: Year 1 Start NW == Year 0 End NW (990 / 1.10 = 900.0).
+    np.testing.assert_allclose(real_s["start_nw"], [1_000.0, 900.0])
+    np.testing.assert_allclose(real_s["end_nw"], [900.0, -20.0 / 1.21])
+    np.testing.assert_allclose(nom_s["start_nw"], [1_000.0, 990.0])
+    np.testing.assert_allclose(real_s["fees"], [5.0, 0.0])
+    # Residual capital withdrawal tax in year 0: (22 - 11 - 5.5) / 1.10 = 5.0.
+    np.testing.assert_allclose(real_s["tax_capital_withdrawal_tax"], [5.0, 10.0 / 1.21])
+    # Year 1 funded expenses: (110 - 50) / 1.21; funded taxes: 15 / 1.21.
+    np.testing.assert_allclose(real_s["expenses"], [100.0 / 1.10, 60.0 / 1.21])
+    np.testing.assert_allclose(real_s["taxes"], [22.0 / 1.10, 15.0 / 1.21])
+    assert np.isfinite(real_s["withdrawal_rate_pct"][0])
+
+    # Years starting insolvent/depleted (start_nw <= 0) mask withdrawal_rate_pct to NaN instead of dividing by 1.0.
+    depleted_hist = {
+        "initial_net_worth": 100.0,
+        "net_worth": np.array([[-50.0], [-10.0]]),
+        "expenses_paid": np.array([[150.0], [0.0]]),
+        "taxes_paid": np.array([[0.0], [500.0]]),
+        "unfunded_deficit": np.array([[50.0], [0.0]]),
+    }
+    dep_s = path_year_statement(depleted_hist, np.zeros((1, 2)), 0, start_age=64, real=True)
+    assert np.isfinite(dep_s["withdrawal_rate_pct"][0])
+    assert np.isnan(dep_s["withdrawal_rate_pct"][1])

@@ -18,6 +18,7 @@ import numpy as np
 
 from .tax_engine import (
     FOREIGN_TAX_CREDIT_MIN_CLAIM,
+    ahv_claiming_factor,
     calculate_ahv_non_worker,
     calculate_capital_withdrawal_tax,
     calculate_foreign_tax_credit,
@@ -44,7 +45,7 @@ class CountryDefaults:
 
     name: str
     currency: str
-    # State pension payments per calendar year (12 in CH; 14 in AT incl. 13th/14th payment).
+    # State pension payments per calendar year (13 in CH incl. 13th AHV; 14 in AT incl. 13th/14th).
     pension_payments_per_year: int
     # Default fraction of CPI applied to tax bracket edges.
     bracket_indexation: float
@@ -56,7 +57,7 @@ COUNTRY_DEFAULTS: dict[str, CountryDefaults] = {
     "CH": CountryDefaults(
         name="Switzerland (Zurich)",
         currency="CHF",
-        pension_payments_per_year=12,
+        pension_payments_per_year=13,  # Art. 34ter AHVG: 12 regular + 13th AHV pension (from Dec 2026)
         bracket_indexation=1.0,  # Art. 39 DBG / § 48 StG ZH: full CPI indexation
         cash_rate=0.01,
     ),
@@ -126,6 +127,14 @@ class Jurisdiction(Protocol):
 
     def year_0_liquid_wealth(self, config: SimConfig) -> float:
         """Initial liquid wealth incl. pension lump sums paid out on Day 1, net of tax."""
+        ...
+
+    def pension_start_age(self, config: SimConfig) -> int:
+        """Age at which the state pension starts paying out."""
+        ...
+
+    def effective_monthly_pension(self, config: SimConfig) -> float:
+        """Monthly gross state pension in today's money after any claiming-age adjustment."""
         ...
 
     def day_1_pension_payout(self, config: SimConfig) -> tuple[float, float]:
@@ -203,9 +212,10 @@ def year_0_tax_assessment(
     us_dividends = max(0.0, init_wealth * float(weights[0])) * config.dividend_yield
     dividends = max(0.0, init_wealth * float(weights[0] + weights[1])) * config.dividend_yield
     interest = max(0.0, init_wealth * float(weights[2])) * max(0.0, config.cash_rate)
+    pension_start = jurisdiction.pension_start_age(config)
     annual_pension = (
-        jurisdiction.defaults.pension_payments_per_year * config.monthly_ahv_pension
-        if config.start_age >= STATE_PENSION_AGE
+        jurisdiction.defaults.pension_payments_per_year * jurisdiction.effective_monthly_pension(config)
+        if config.start_age >= pension_start
         else 0.0
     )
     return jurisdiction.assess_annual_taxes(
@@ -225,6 +235,12 @@ def year_0_tax_assessment(
 
 class _BaseJurisdiction:
     """Shared defaults for jurisdictions without Day-1 or locked pension lump-sum vehicles."""
+
+    def pension_start_age(self, config: SimConfig) -> int:
+        return STATE_PENSION_AGE
+
+    def effective_monthly_pension(self, config: SimConfig) -> float:
+        return config.monthly_ahv_pension
 
     def day_1_pension_payout(self, config: SimConfig) -> tuple[float, float]:
         return 0.0, 0.0
@@ -247,10 +263,16 @@ class _BaseJurisdiction:
 
 
 class Switzerland(_BaseJurisdiction):
-    """Swiss Federal + Canton Zurich rules (2026 tariffs, see `tax_engine`)."""
+    """Swiss Federal + Canton Zurich rules (2026 tariffs & 2027 AHV scale, see `tax_engine`)."""
 
     defaults = COUNTRY_DEFAULTS["CH"]
     taxes_capital_gains = False  # private capital gains are tax-free in Switzerland
+
+    def pension_start_age(self, config: SimConfig) -> int:
+        return config.ahv_claiming_age
+
+    def effective_monthly_pension(self, config: SimConfig) -> float:
+        return config.monthly_ahv_pension * ahv_claiming_factor(config.ahv_claiming_age)
 
     def next_bracket_factors(
         self, bracket_factors: np.ndarray, indexed_cpi_level: np.ndarray, inflation: np.ndarray, indexation: float
@@ -395,7 +417,13 @@ class Switzerland(_BaseJurisdiction):
         )
 
         if current_age < STATE_PENSION_AGE:
-            ahv_contrib = indexed_tax(calculate_ahv_non_worker, taxable_wealth, bracket_factors)
+            # Non-worker AHV contribution duty continues until reference age 65 even when claiming
+            # AHV early at 63-64 (Art. 3 Abs. 1 AHVG), and early AHV payouts count in the 20x
+            # pension-income assessment base (Art. 28 AHVV / WSN).
+            ahv_contrib = bracket_factors * calculate_ahv_non_worker(
+                taxable_wealth / bracket_factors,
+                annual_pension / bracket_factors,
+            )
         else:
             ahv_contrib = np.zeros(num_runs)
 

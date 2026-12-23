@@ -11,6 +11,7 @@ from src.tax_engine import (
     ZURICH_INCOME_BRACKETS,
     _calculate_bracket_tax,
     _federal_income_tariff,
+    ahv_claiming_factor,
     calculate_ahv_non_worker,
     calculate_capital_withdrawal_tax,
     calculate_foreign_tax_credit,
@@ -29,26 +30,35 @@ def test_wealth_tax_threshold():
 
 
 def test_ahv_precise():
-    # 2025/2026 Merkblatt 2.03 table (base and +5% SVA Zürich admin fee).
+    # 2027 Art. 28 Abs. 1 AHVV (AS 2026 541) / Merkblatt 2.03 table (base and +5% SVA Zürich admin fee).
     wealths = np.array([
-        349_999, 350_000, 400_000, 500_000, 1_000_000,
-        1_750_000, 1_800_000, 2_000_000, 3_000_000, 8_900_000, 8_950_000, 9_000_000,
+        359_999, 360_000, 410_000, 510_000, 1_010_000,
+        1_760_000, 1_810_000, 2_010_000, 3_010_000, 9_110_000, 9_160_000, 9_500_000,
     ])
     expected_base = np.array([
-        530.0, 636.0, 742.0, 954.0, 2_014.0,
-        3_604.0, 3_763.0, 4_399.0, 7_579.0, 26_341.0, 26_500.0, 26_500.0,
+        541.0, 657.2, 763.2, 975.2, 2_035.2,
+        3_625.2, 3_784.2, 4_420.2, 7_600.2, 26_998.2, 27_050.0, 27_050.0,
     ])
     np.testing.assert_allclose(calculate_ahv_non_worker(wealths, admin_fee_rate=0.0), expected_base)
     np.testing.assert_allclose(calculate_ahv_non_worker(wealths), expected_base * 1.05)
-    assert calculate_ahv_non_worker(349_999.0) == pytest.approx(556.50)
-    assert calculate_ahv_non_worker(8_950_000.0) == pytest.approx(27_825.00)
+    assert calculate_ahv_non_worker(359_999.0) == pytest.approx(568.05)
+    assert calculate_ahv_non_worker(9_160_000.0) == pytest.approx(28_402.50)
+
+
+def test_ahv_claiming_factor_schedule_and_validation():
+    expected = {63: 0.864, 64: 0.932, 65: 1.0, 66: 1.052, 67: 1.108, 68: 1.171, 69: 1.240, 70: 1.315}
+    for age, factor in expected.items():
+        assert ahv_claiming_factor(age) == pytest.approx(factor)
+    for bad in (62, 71, True, 65.0):
+        with pytest.raises(ValueError, match="ahv_claiming_age"):
+            ahv_claiming_factor(bad)
 
 
 def test_negative_tax_inputs_and_2d_shape():
     assert np.all(calculate_income_tax(np.array([-50_000, -100])) == 0.0)
     assert np.all(calculate_wealth_tax(np.array([-1_000_000, -50])) == 0.0)
     assert np.all(calculate_capital_withdrawal_tax(np.array([-200_000])) == 0.0)
-    assert np.all(calculate_ahv_non_worker(np.array([-500_000, 0.0]), np.array([-10_000, 0.0])) == 556.5)
+    assert np.all(calculate_ahv_non_worker(np.array([-500_000, 0.0]), np.array([-10_000, 0.0])) == pytest.approx(568.05))
 
     mat = np.array([[50_000.0, 200_000.0], [500_000.0, 1_000_000.0]])
     for fn in (calculate_income_tax, calculate_wealth_tax, calculate_capital_withdrawal_tax, calculate_ahv_non_worker):
@@ -70,16 +80,17 @@ def test_scalar_and_array_return_types():
 
 
 def test_ahv_mixed_scalar_array():
-    res = calculate_ahv_non_worker(0.0, np.array([20_000.0, 50_000.0]))
+    # 20x 20_500 = 410_000 -> 763.20; 20x 50_500 = 1_010_000 -> 2_035.20.
+    res = calculate_ahv_non_worker(0.0, np.array([20_500.0, 50_500.0]))
     assert isinstance(res, np.ndarray) and res.shape == (2,)
-    np.testing.assert_allclose(res, [742.0 * 1.05, 2_014.0 * 1.05])
+    np.testing.assert_allclose(res, [763.20 * 1.05, 2_035.20 * 1.05])
 
 
 def test_ahv_step_boundary_exact_under_float64_scaling():
-    # `(350_000 * f) / f` must never drop from 636*1.05*f to 530*1.05*f due to 1-ULP division rounding.
+    # `(360_000 * f) / f` must never drop from 657.20*1.05*f to 541*1.05*f due to 1-ULP division rounding.
     factors = np.linspace(1.01, 3.0, 500)
-    indexed = factors * calculate_ahv_non_worker((350_000.0 * factors) / factors)
-    np.testing.assert_allclose(indexed, 636.0 * 1.05 * factors)
+    indexed = factors * calculate_ahv_non_worker((360_000.0 * factors) / factors)
+    np.testing.assert_allclose(indexed, 657.20 * 1.05 * factors)
 
 
 def test_zurich_capital_withdrawal_minimum_simple_tax_of_2pct():

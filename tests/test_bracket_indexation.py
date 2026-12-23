@@ -105,5 +105,5 @@ def test_bracket_indexation_scales_ahv_step_function():
 
     for year in range(duration_years):
         f = (1.0 + inflation) ** (year + 1)
-        assert frozen["taxes_paid"][year, 0] == pytest.approx(556.50)
-        assert indexed["taxes_paid"][year, 0] == pytest.approx(556.50 * f)
+        assert frozen["taxes_paid"][year, 0] == pytest.approx(568.05)
+        assert indexed["taxes_paid"][year, 0] == pytest.approx(568.05 * f)

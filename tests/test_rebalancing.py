@@ -18,10 +18,10 @@ def test_bankruptcy_outflow_and_5pct_debt_penalty():
     )
     history = run_simulation(cfg, np.zeros((1, 24, 5)))
 
-    # Year 0: 100k expenses + 556.50 CHF min AHV contribution.
-    assert history["liquid_assets"][0, 0] == pytest.approx(-100_556.50)
-    # Year 1: prior debt compounds at 5% APY for 12 months, plus another 100,556.50.
-    assert history["liquid_assets"][1, 0] == pytest.approx(-100_556.50 * 1.05 - 100_556.50, rel=1e-9)
+    # Year 0: 100k expenses + 568.05 CHF min AHV contribution.
+    assert history["liquid_assets"][0, 0] == pytest.approx(-100_568.05)
+    # Year 1: prior debt compounds at 5% APY for 12 months, plus another 100,568.05.
+    assert history["liquid_assets"][1, 0] == pytest.approx(-100_568.05 * 1.05 - 100_568.05, rel=1e-9)
 
 
 def test_negative_market_returns_floor_asset_balance_at_zero():
@@ -29,8 +29,8 @@ def test_negative_market_returns_floor_asset_balance_at_zero():
     ret = np.zeros((1, 12, 5))
     ret[:, 0, 0] = -1.5
     history = run_simulation(cfg, ret)
-    # Stocks floor at 0 (never -50k); only minimum AHV contribution (556.50 CHF) goes to negative cash.
-    assert history["net_worth"][0, 0] == pytest.approx(-556.50)
+    # Stocks floor at 0 (never -50k); only minimum AHV contribution (568.05 CHF) goes to negative cash.
+    assert history["net_worth"][0, 0] == pytest.approx(-568.05)
 
 
 @pytest.mark.parametrize("strategy", ["Monthly", "Quarterly", "Yearly", "Cash Tent", "Threshold"])
@@ -76,7 +76,7 @@ def test_smart_cash_buffer_stasis_sufficient_and_insufficient_cash():
     ret = np.zeros((1, 12, 5))
     ret[0, 0, 0] = -0.10  # US drops 50k -> 45k; cash stays 50k
 
-    # Case A: cash covers full deficit (10k + 556.50 AHV + 4.38 wealth tax = 10,560.88); stocks untouched at 45k.
+    # Case A: cash covers full deficit (10k + 568.05 AHV + 4.38 wealth tax = 10,572.43); stocks untouched at 45k.
     cfg_a = make_config(
         enable_smart_selling=True,
         initial_liquid_wealth=100_000.0,
@@ -89,9 +89,9 @@ def test_smart_cash_buffer_stasis_sufficient_and_insufficient_cash():
     )
     assets_a = run_simulation(cfg_a, ret)["liquid_assets_by_class"][0, 0]
     assert assets_a[0] == pytest.approx(45_000.0)
-    assert assets_a[2] == pytest.approx(39_439.12)
+    assert assets_a[2] == pytest.approx(39_427.57)
 
-    # Case B: cash (50k) < deficit (60,556.50); cash empties to 0 and remainder comes from stocks.
+    # Case B: cash (50k) < deficit (60,568.05); cash empties to 0 and remainder comes from stocks.
     cfg_b = make_config(
         enable_smart_selling=True,
         initial_liquid_wealth=100_000.0,
@@ -104,13 +104,13 @@ def test_smart_cash_buffer_stasis_sufficient_and_insufficient_cash():
     )
     assets_b = run_simulation(cfg_b, ret)["liquid_assets_by_class"][0, 0]
     assert assets_b[2] == pytest.approx(0.0)
-    assert assets_b[0] == pytest.approx(34_443.50)
+    assert assets_b[0] == pytest.approx(34_431.95)
 
 
 def test_quarterly_rebalancing():
     ret = np.zeros((1, 12, 5))
     ret[0, 0, 0] = 0.5  # Month 0: US 75k, Non-US 50k -> Month 2 rebalance to 62.5k / 62.5k
-    ret[0, 3, 1] = 0.5  # Month 3: Non-US 93.75k -> Month 11 rebalance: 78.125k each minus half of (556.50 + 82.39875)
+    ret[0, 3, 1] = 0.5  # Month 3: Non-US 93.75k -> Month 11 rebalance: 78.125k each minus half of (568.05 + 82.39875)
 
     cfg = make_config(
         initial_liquid_wealth=100_000.0,
@@ -122,8 +122,8 @@ def test_quarterly_rebalancing():
         municipal_multiplier=1.19,
     )
     assets = run_simulation(cfg, ret)["liquid_assets_by_class"][0, 0]
-    assert assets[0] == pytest.approx(77_805.550625)
-    assert assets[1] == pytest.approx(77_805.550625)
+    assert assets[0] == pytest.approx(77_799.775625)
+    assert assets[1] == pytest.approx(77_799.775625)
 
 
 def test_threshold_rebalancing_intra_year_trigger_and_no_trigger():

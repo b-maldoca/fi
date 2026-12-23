@@ -126,21 +126,21 @@ def test_app_runs_with_defaults(ch_default_app):
         "Cash Interest",
         "AHV Pension",
         "Capital Sold",
-        "Inflation-Adj Start",
+        "Start Withdrawal (Real)",
     ]
     assert [t["name"] for t in hist_charts[3]["data"]] == [
         "Living Expenses (50th Pct)",
         "Taxes Paid (50th Pct)",
         "Living Expenses (Worst Cohort)",
         "Taxes Paid (Worst Cohort)",
-        "Inflation-Adj Start",
+        "Start Withdrawal (Real)",
     ]
     assert [t["name"] for t in all_charts[10]["data"]] == [t["name"] for t in all_charts[17]["data"]] == [
         "Living Expenses (50th Pct)",
         "Taxes Paid (50th Pct)",
         "Living Expenses (5th Pct)",
         "Taxes Paid (5th Pct)",
-        "Inflation-Adj Start",
+        "Start Withdrawal (Real)",
     ]
     x_vals = _decode_plotly_array(hist_charts[0]["data"][0]["x"])
     assert (int(x_vals[0]), int(x_vals[-1])) == (40, 89)
@@ -162,7 +162,8 @@ def test_app_runs_with_defaults(ch_default_app):
     ]
 
     severity = ["Depleted", "Failed", "Recovered", "Never breached"]
-    for i, df in enumerate(at.dataframe):
+    assert len(at.dataframe) == 7
+    for i, df in enumerate(at.dataframe[:6]):
         v = df.value
         assert {"Depletion Age", "Shortfall Age", "Outcome", "Yrs in Shortfall", "Min NW (Real)"} <= set(v.columns)
         assert "Min Real Exp" not in v.columns and "Min NW (Nom)" not in v.columns
@@ -173,6 +174,14 @@ def test_app_runs_with_defaults(ch_default_app):
         groups = [severity.index(o) for o in v["Outcome"]]
         assert groups == sorted(groups)
         assert v[v["Outcome"] == "Recovered"]["Yrs in Shortfall"].is_monotonic_decreasing
+
+    inspector_df = at.dataframe[6].value
+    assert len(inspector_df) == 50
+    assert {"Age", "Calendar Yr", "Start NW", "End NW", "Total Taxes", "Fees (TER)", "Status"} <= set(inspector_df.columns)
+    # Regression: Real-mode tax breakdown hover must never display negative-zero "-0 CHF".
+    for idx in (3, 10, 17):
+        taxes_bar = all_charts[idx]["data"][1]
+        assert all("-0 CHF" not in text for text in taxes_bar["customdata"])
 
 
 @pytest.mark.parametrize("spending", ["Static", "Dynamic (Floor & Ceiling)"])
@@ -388,7 +397,7 @@ def test_app_runs_in_austria_mode(at_default_app):
         "Cash Interest",
         "State Pension",
         "Capital Sold",
-        "Inflation-Adj Start",
+        "Start Withdrawal (Real)",
     ]
     taxes_bar = hist_charts[3]["data"][1]
     assert taxes_bar["name"] == "Taxes Paid (50th Pct)"
@@ -554,9 +563,11 @@ def test_country_only_inputs_survive_a_round_trip():
     _select(at, "US Dividend Withholding Tax").set_value(option)
     _num(at, "Pillar 2", prefix=True).set_value(300_000)
     _num(at, "Number of Pillar 3a", prefix=True).set_value(3)
+    _num(at, "AHV Claiming Age").set_value(68)
     _num(at, "Municipal Multiplier", prefix=True).set_value(100.0)
     at.run()
     select_country(at, "Austria")
+    assert not any(n.label == "AHV Claiming Age" for n in at.number_input)
     _num(at, "Health Self-Insurance", prefix=True).set_value(400.0)
     at.run()
     select_country(at, "Switzerland (Zurich)")
@@ -565,6 +576,7 @@ def test_country_only_inputs_survive_a_round_trip():
     assert _select(at, "US Dividend Withholding Tax").value == option
     assert _num(at, "Pillar 2", prefix=True).value == 300_000
     assert _num(at, "Number of Pillar 3a", prefix=True).value == 3
+    assert _num(at, "AHV Claiming Age").value == 68
     assert _num(at, "Municipal Multiplier", prefix=True).value == pytest.approx(100.0)
     assert next(m for m in at.metric if m.label == "US Withholding (Year 0)").proto.delta == ""
     select_country(at, "Austria")
@@ -599,3 +611,67 @@ def test_safe_spending_cache_hits_when_expenses_change(monkeypatch):
     assert not at.exception, [e.value for e in at.exception]
     assert [m.value for m in at.metric if m.label == "Highest Safe Spending (95%)"] == before_vals
     assert len(calls) == calls_after_first
+
+
+def test_real_vs_nominal_display_toggle_scales_charts_and_inspector():
+    at = _start_fast()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.radio(key="display_currency_mode").value == "Real (Today's money)"
+
+    def _median_nw_end(a):
+        col = next(c for c in a.columns if c.get("plotly_chart"))
+        spec = json.loads(col.get("plotly_chart")[0].proto.spec)
+        med = next(t for t in spec["data"] if t.get("name") == "50th Pct")
+        return float(_decode_plotly_array(med["y"])[-1]), spec
+
+    real_end, real_spec = _median_nw_end(at)
+    real_insp_end = float(at.dataframe[6].value["End NW"].iloc[-1])
+    assert "Today's CHF" in real_spec["layout"]["yaxis"]["title"]["text"]
+
+    at.radio(key="display_currency_mode").set_value("Nominal (Future money)")
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    nom_end, nom_spec = _median_nw_end(at)
+    nom_insp_end = float(at.dataframe[6].value["End NW"].iloc[-1])
+    assert "Nominal CHF" in nom_spec["layout"]["yaxis"]["title"]["text"]
+    assert nom_end > real_end * 1.5
+    assert nom_insp_end > real_insp_end * 1.5
+
+
+def test_ahv_claiming_age_fee_drag_and_year_inspector_controls():
+    at = _start_fast()
+    _num(at, "Annual Portfolio Fee / TER (%)").set_value(0.0)
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert "Fees (TER)" not in at.dataframe[6].value.columns
+    nw_zero_fee = float(at.dataframe[6].value["End NW"].iloc[-1])
+
+    _num(at, "Annual Portfolio Fee / TER (%)").set_value(1.0)
+    _num(at, "AHV Claiming Age").set_value(70)
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert any("Effective AHV from age 70" in c.value and "+31.5%" in c.value for c in at.sidebar.caption)
+    assert any(m.label.startswith("Pre-AHV Outflow (< Age 70") for m in at.metric)
+    assert "Fees (TER)" in at.dataframe[6].value.columns
+    assert float(at.dataframe[6].value["End NW"].iloc[-1]) < nw_zero_fee
+
+    # Switch inspector to Monte Carlo + Custom Run and Historic Backtesting + Worst Path.
+    at.selectbox(key="inspector_engine").set_value("Monte Carlo")
+    at.selectbox(key="inspector_preset").set_value("Custom Cohort / Run")
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert "Year" in at.dataframe[6].value.columns and len(at.dataframe[6].value) == 50
+
+    at.selectbox(key="inspector_engine").set_value("Historic Backtesting")
+    at.selectbox(key="inspector_preset").set_value("Worst Path")
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert "Calendar Yr" in at.dataframe[6].value.columns and len(at.dataframe[6].value) == 50
+    # Regression: changing duration updates Selected Path even if run_idx is unchanged.
+    _num(at.sidebar, "Simulation Duration (Years)").set_value(49)
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    path_metric = next(m for m in at.metric if m.label == "Path").value
+    selected_box = next(t for t in at.text_input if t.label == "Selected Path").value
+    assert selected_box == path_metric and len(at.dataframe[6].value) == 49

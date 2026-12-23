@@ -80,10 +80,44 @@ ZURICH_WEALTH_BRACKETS = [
 ]
 
 # SVA Zürich administrative fee surcharge (Verwaltungskostenbeitrag) for non-gainfully
-# employed persons (2025/2026): 5% on top of the statutory AHV/IV/EO contributions
+# employed persons: 5% on top of the statutory AHV/IV/EO contributions
 # (statutory cap under Art. 157 AHVV). Deductible from taxable income alongside the
 # base contribution (Art. 33 Abs. 1 lit. d DBG / § 31 Abs. 1 lit. d StG ZH).
 AHV_ADMIN_FEE_RATE = 0.05
+
+# Art. 28 Abs. 1 AHVV (AS 2026 541, effective 1 January 2027) / Merkblatt 2.03 (2027):
+# Annual AHV/IV/EO base contributions for non-employed persons (excl. admin surcharge).
+AHV_NON_WORKER_MIN_BASE = 541.0
+AHV_NON_WORKER_MAX_BASE = 27_050.0
+
+# Art. 39–40 AHVG / Art. 55ter & 56 AHVV (AHV 21 / Merkblatt 3.04):
+# Flexible AHV claiming window (63–70, reference age 65). Early claiming (Art. 40 AHVG /
+# Art. 56 AHVV) reduces the lifelong pension by 6.8% per year; deferral (Art. 39 AHVG /
+# Art. 55ter AHVV) increases it by the statutory supplement.
+AHV_MIN_CLAIMING_AGE = 63
+AHV_MAX_CLAIMING_AGE = 70
+AHV_CLAIMING_FACTORS: dict[int, float] = {
+    63: 0.864,  # -13.6% (2 years early)
+    64: 0.932,  # -6.8% (1 year early)
+    65: 1.000,  # Reference age
+    66: 1.052,  # +5.2% (1 year deferred)
+    67: 1.108,  # +10.8% (2 years deferred)
+    68: 1.171,  # +17.1% (3 years deferred)
+    69: 1.240,  # +24.0% (4 years deferred)
+    70: 1.315,  # +31.5% (5 years deferred)
+}
+
+
+def ahv_claiming_factor(claiming_age: int) -> float:
+    """Statutory AHV pension multiplier for claiming at `claiming_age` (63–70, reference age 65)."""
+    if isinstance(claiming_age, bool) or not isinstance(claiming_age, (int, np.integer)):
+        raise ValueError(f"ahv_claiming_age ({claiming_age!r}) must be an integer.")
+    age = int(claiming_age)
+    if age not in AHV_CLAIMING_FACTORS:
+        raise ValueError(
+            f"ahv_claiming_age ({age}) must be between {AHV_MIN_CLAIMING_AGE} and {AHV_MAX_CLAIMING_AGE}."
+        )
+    return AHV_CLAIMING_FACTORS[age]
 
 
 # US withholding tax on dividends paid to a Swiss resident who filed a W-8BEN: the treaty rate
@@ -243,9 +277,11 @@ def calculate_ahv_non_worker(
     Calculate AHV/IV/EO mandatory contributions for non-working early retirees,
     including the SVA Zürich administrative surcharge (Verwaltungskostenbeitrag).
 
-    Based on wealth and 20x imputed pension income (Art. 28 AHVV / Merkblatt 2.03,
-    2025/2026 values): base min 530 CHF, max 26,500 CHF; with the default 5%
-    SVA Zürich admin surcharge: min 556.50 CHF, max 27,825.00 CHF.
+    Based on wealth and 20x annual pension income (Art. 28 Abs. 1 AHVV, AS 2026 541,
+    effective 1 January 2027 / Merkblatt 2.03): base min 541 CHF (< 360k), 657.20 CHF
+    at 360k + 106 CHF per 50k step up to 1.76M (3,625.20 CHF), then + 159 CHF per 50k
+    step up to base max 27,050 CHF (at 9.16M+). With the default 5% SVA Zürich admin
+    surcharge: min 568.05 CHF, max 28,402.50 CHF.
     """
     is_scalar = _is_scalar(wealth) and _is_scalar(imputed_pension_income)
 
@@ -254,21 +290,24 @@ def calculate_ahv_non_worker(
 
     determining_wealth = wealth_arr + (20 * imputed_arr)
     # Guard against 1-ULP IEEE-754 underflow in `(x / f) // 50_000` under bracket indexation
-    # (e.g. `350_000 * f / f == 349_999.99999999994`), without shifting integer CHF inputs.
+    # (e.g. `360_000 * f / f == 359_999.99999999994`), without shifting integer CHF inputs.
     w_scaled = determining_wealth * (1.0 + 1e-12)
 
-    # 106 CHF per 50k step above 300k (up to 1.75M)
-    steps_mid = np.maximum(0.0, (w_scaled - 300_000) // 50_000)
-    contrib_mid = 530.0 + steps_mid * 106.0
+    # 657.20 CHF at 360k + 106 CHF per 50k step up to 1.76M (step 28 -> 3,625.20 CHF)
+    steps_mid = np.maximum(0.0, (w_scaled - 360_000) // 50_000)
+    contrib_mid = 657.20 + steps_mid * 106.0
 
-    # 159 CHF per 50k step above 1.75M
-    steps_high = np.maximum(0.0, (w_scaled - 1_750_000) // 50_000)
-    contrib_high = 3604.0 + steps_high * 159.0
+    # 3,625.20 CHF at 1.76M + 159 CHF per 50k step above 1.76M (capped at 27,050 CHF at 9.16M)
+    steps_high = np.maximum(0.0, (w_scaled - 1_760_000) // 50_000)
+    contrib_high = 3_625.20 + steps_high * 159.0
 
     # Combine based on thresholds
-    contribution = np.where(w_scaled < 350_000, 530.0,
-                            np.where(w_scaled <= 1_750_000, contrib_mid, contrib_high))
+    contribution = np.where(
+        w_scaled < 360_000,
+        AHV_NON_WORKER_MIN_BASE,
+        np.where(w_scaled < 1_760_000, contrib_mid, contrib_high),
+    )
 
-    # Cap at max limit (26,500 CHF base), then apply administrative surcharge (default 5%)
-    total = np.minimum(contribution, 26_500.0) * (1.0 + admin_fee_rate)
+    # Cap at max limit (27,050 CHF base), then apply administrative surcharge (default 5%)
+    total = np.minimum(contribution, AHV_NON_WORKER_MAX_BASE) * (1.0 + admin_fee_rate)
     return _as_output(total, is_scalar)

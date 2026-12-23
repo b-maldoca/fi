@@ -431,3 +431,117 @@ def worst_path_order(
         default=final_real,
     )
     return np.lexsort((final_real, within_group, group))
+
+
+def representative_path_indices(
+    history: dict,
+    inflation_matrix: np.ndarray,
+    success_pct: float,
+    outcomes: np.ndarray | None = None,
+    ranked_paths: np.ndarray | None = None,
+) -> dict[str, int]:
+    """Concrete run indices for the Worst, P10, P50, P90, and Best outcomes.
+
+    - `worst`: first path in `worst_path_order` (severity-ranked).
+    - `p10`, `p50`, `p90`, `best`: quantile positions of `real_final_net_worth`.
+    """
+    net_worth = np.asarray(history["net_worth"], dtype=float)
+    n = net_worth.shape[1]
+    if ranked_paths is None:
+        ranked_paths = worst_path_order(history, inflation_matrix, success_pct, outcomes=outcomes)
+    real_final = real_final_net_worth(net_worth[-1, :], inflation_matrix)
+    order = np.argsort(real_final, kind="stable")
+    return {
+        "worst": int(ranked_paths[0]),
+        "p10": int(order[int(round(0.10 * (n - 1)))]),
+        "p50": int(order[int(round(0.50 * (n - 1)))]),
+        "p90": int(order[int(round(0.90 * (n - 1)))]),
+        "best": int(order[-1]),
+    }
+
+
+def path_year_statement(
+    history: dict,
+    inflation_matrix: np.ndarray,
+    run_idx: int,
+    start_age: int,
+    *,
+    real: bool = True,
+    start_calendar_year: int | None = None,
+) -> dict[str, np.ndarray]:
+    """Per-year financial statement arrays for a single simulation run `run_idx`.
+
+    When `real=True`, all monetary amounts are deflated by that run's own realized CPI
+    (with `start_nw[t]` deflated by year `t - 1`'s CPI so `start_nw[t] == end_nw[t - 1]`).
+    Returns a dict of 1-D arrays of length `duration_years`.
+    """
+    nw_all = np.asarray(history["net_worth"], dtype=float)
+    duration_years = nw_all.shape[0]
+    inf_row = np.asarray(inflation_matrix, dtype=float)[run_idx, :]
+    cum_inf = cumulative_inflation(inflation_matrix)[run_idx, :]
+    deflator = cum_inf if real else np.ones(duration_years, dtype=float)
+
+    initial_nw = float(history["initial_net_worth"])
+    end_nw_nom = nw_all[:, run_idx]
+    end_nw = end_nw_nom / deflator
+    start_nw = np.empty(duration_years, dtype=float)
+    start_nw[0] = initial_nw
+    if duration_years > 1:
+        start_nw[1:] = end_nw[:-1]
+
+    funded_exp_all, funded_tax_all = funded_outflows(history)
+    expenses = funded_exp_all[:, run_idx] / deflator
+    taxes = funded_tax_all[:, run_idx] / deflator
+    unfunded = np.asarray(history.get("unfunded_deficit", np.zeros_like(nw_all)), dtype=float)[:, run_idx] / deflator
+    dividends = np.asarray(history.get("income_dividends", np.zeros_like(nw_all)), dtype=float)[:, run_idx] / deflator
+    interest = np.asarray(history.get("income_interest", np.zeros_like(nw_all)), dtype=float)[:, run_idx] / deflator
+    pension = np.asarray(history.get("income_ahv", np.zeros_like(nw_all)), dtype=float)[:, run_idx] / deflator
+    fees = np.asarray(history.get("fees_paid", np.zeros_like(nw_all)), dtype=float)[:, run_idx] / deflator
+    liquid = np.asarray(history.get("liquid_assets", nw_all), dtype=float)[:, run_idx] / deflator
+    p2 = np.asarray(history.get("pillar_2", np.zeros_like(nw_all)), dtype=float)[:, run_idx] / deflator
+    p3a = np.asarray(history.get("pillar_3a", np.zeros_like(nw_all)), dtype=float)[:, run_idx] / deflator
+    pensions_locked = p2 + p3a
+
+    wr = beginning_of_year_withdrawal_rate(history)[:, run_idx].copy()
+    # Mask years starting insolvent/depleted (boy_nw <= 0): dividing by the 1.0 floor would show
+    # meaningless multi-million-% rates when Pillar 2/3a capital withdrawal taxes are paid at source.
+    wr[start_nw <= 0.0] = np.nan
+    eff_tr = annual_effective_tax_rate(history)[:, run_idx]
+    below_wm = np.asarray(history.get("below_watermark", np.zeros_like(nw_all, dtype=bool)), dtype=bool)[:, run_idx]
+    depleted = end_nw_nom <= 0.0
+    status = np.where(depleted, "Depleted", np.where(below_wm, "Below Watermark", "OK"))
+
+    years = (
+        np.arange(start_calendar_year, start_calendar_year + duration_years)
+        if start_calendar_year is not None
+        else np.arange(1, duration_years + 1)
+    )
+    out: dict[str, np.ndarray] = {
+        "age": np.arange(start_age, start_age + duration_years),
+        "year": years,
+        "inflation_pct": inf_row * 100.0,
+        "start_nw": start_nw,
+        "dividends": dividends,
+        "interest": interest,
+        "pension": pension,
+        "expenses": expenses,
+        "taxes": taxes,
+        "unfunded_deficit": unfunded,
+        "fees": fees,
+        "liquid_end": liquid,
+        "pensions_end": pensions_locked,
+        "end_nw": end_nw,
+        "withdrawal_rate_pct": wr,
+        "effective_tax_rate_pct": eff_tr,
+        "status": status,
+    }
+    components = history.get("tax_components", {})
+    comp_sum_nom = np.zeros(duration_years, dtype=float)
+    for name, vals in components.items():
+        col = np.asarray(vals, dtype=float)[:, run_idx]
+        comp_sum_nom += col
+        out[f"tax_{name}"] = col / deflator
+    if components:
+        cap_wd = np.maximum(0.0, np.asarray(history["taxes_paid"], dtype=float)[:, run_idx] - comp_sum_nom)
+        out["tax_capital_withdrawal_tax"] = cap_wd / deflator
+    return out

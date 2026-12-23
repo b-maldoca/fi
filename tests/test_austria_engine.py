@@ -140,9 +140,9 @@ def test_switzerland_keeps_proportional_selling_before_year_end_rebalance():
     returns = np.zeros((1, 12, 5))
     returns[0, 0, 0] = 1.0  # US doubles: basis / value = 0.5
 
-    # Pure equity + 24k AHV pension + 10k expenses under Yearly rebalancing: cash-first would pay
+    # Pure equity + 26k AHV pension (13x 2k) + 10k expenses under Yearly rebalancing: cash-first would pay
     # the entire outflow from pension cash (0 realized gain, as in Austria), whereas Switzerland
-    # sells proportionally across US (2M) and cash (24k), realizing the exact proportional gain.
+    # sells proportionally across US (2M) and cash (26k), realizing the exact proportional gain.
     cfg = make_config(
         country="CH",
         start_age=65,
@@ -156,10 +156,10 @@ def test_switzerland_keeps_proportional_selling_before_year_end_rebalance():
         municipal_multiplier=0.0,
     )
     h = run_simulation(cfg, returns, np.zeros((1, 1)))
-    outflow = 10_000.0 + float(calculate_income_tax(24_000.0, 0.0, 0.0))
-    expected_realized = 0.5 * outflow * (2_000_000.0 / 2_024_000.0)
+    outflow = 10_000.0 + float(calculate_income_tax(26_000.0, 0.0, 0.0))
+    expected_realized = 0.5 * outflow * (2_000_000.0 / 2_026_000.0)
     assert h["realized_gains"][0, 0] == pytest.approx(expected_realized)
-    assert h["liquid_assets"][0, 0] == pytest.approx(2_024_000.0 - outflow)
+    assert h["liquid_assets"][0, 0] == pytest.approx(2_026_000.0 - outflow)
     assert h["liquid_assets_by_class"][0, 0, 2] == pytest.approx(0.0)
 
 

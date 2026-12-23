@@ -128,11 +128,11 @@ def test_cash_tent_age_65_sizes_peak_against_liquidated_pillar_2():
 
 
 def test_estimate_year_0_taxes_edge_values():
-    # Zero liquid wealth at age 40 -> minimum AHV non-worker contribution (556.50 CHF).
+    # Zero liquid wealth at age 40 -> minimum AHV non-worker contribution (568.05 CHF, 2027 scale + 5%).
     cfg_zero = make_config(start_age=40, initial_liquid_wealth=0.0)
-    assert estimate_year_0_taxes(cfg_zero) == pytest.approx(556.50)
+    assert estimate_year_0_taxes(cfg_zero) == pytest.approx(568.05)
 
-    # Start age 65 with zero dividend/cash interest -> wealth tax + income tax on 24k AHV pension (no AHV contrib).
+    # Start age 65 with zero dividend/cash interest -> wealth tax + income tax on 26k AHV pension (13x 2k, no AHV contrib).
     cfg_ret = make_config(
         start_age=65,
         initial_liquid_wealth=1_000_000.0,
@@ -141,7 +141,7 @@ def test_estimate_year_0_taxes_edge_values():
         cantonal_multiplier=1.0,
         municipal_multiplier=1.19,
     )
-    expected = float(calculate_wealth_tax(1_000_000.0, 1.0, 1.19) + calculate_income_tax(24_000.0, 1.0, 1.19))
+    expected = float(calculate_wealth_tax(1_000_000.0, 1.0, 1.19) + calculate_income_tax(26_000.0, 1.0, 1.19))
     assert estimate_year_0_taxes(cfg_ret) == pytest.approx(expected)
 
 

@@ -29,15 +29,15 @@ def test_capital_withdrawal_tax_deducted_before_year_1_growth():
     )
     history = run_simulation(cfg, np.full((1, 24, 5), 0.10))
 
-    # Year 0 (age 64): Pillar 2 grows 1.10^12; Year 0 owes only minimum AHV (556.50 CHF) into negative cash.
+    # Year 0 (age 64): Pillar 2 grows 1.10^12; Year 0 owes only minimum AHV (568.05 CHF) into negative cash.
     p2_at_65 = 500_000.0 * (1.10**12)
     cap_tax = float(calculate_capital_withdrawal_tax(p2_at_65, 1.0, 1.19))
-    # Start of Year 1: net payout repays Year-0 AHV debt (-556.50), remainder invests in US stocks and grows 1.10^12.
-    y1_pre_tax = (p2_at_65 - cap_tax - 556.50) * (1.10**12)
+    # Start of Year 1: net payout repays Year-0 AHV debt (-568.05), remainder invests in US stocks and grows 1.10^12.
+    y1_pre_tax = (p2_at_65 - cap_tax - 568.05) * (1.10**12)
     y1_wealth_tax = float(calculate_wealth_tax(y1_pre_tax, 1.0, 1.19))
     assert history["liquid_assets"][1, 0] == pytest.approx(y1_pre_tax - y1_wealth_tax, rel=1e-9)
     # If tax had been deferred to year-end, the balance would be ~260k higher.
-    assert history["liquid_assets"][1, 0] < (p2_at_65 - 556.50) * (1.10**12) - cap_tax - y1_wealth_tax
+    assert history["liquid_assets"][1, 0] < (p2_at_65 - 568.05) * (1.10**12) - cap_tax - y1_wealth_tax
 
 
 def test_staggered_pillar_3a_from_age_60():
@@ -70,16 +70,16 @@ def test_staggered_pillar_3a_from_age_62_liquidates_one_per_year_with_exact_taxe
     np.testing.assert_allclose(history["pillar_3a"][:, 0], [100_000.0, 50_000.0, 0.0])
 
     cwt_50k = float(calculate_capital_withdrawal_tax(50_000.0, 1.0, 1.19))
-    # Year 0 (age 62): wealth ~47.7k (< 81k wealth-tax threshold) -> capital withdrawal tax + min AHV (556.50).
-    assert history["taxes_paid"][0, 0] == pytest.approx(cwt_50k + 556.50)
+    # Year 0 (age 62): wealth ~47.7k (< 81k wealth-tax threshold) -> capital withdrawal tax + min AHV (568.05).
+    assert history["taxes_paid"][0, 0] == pytest.approx(cwt_50k + 568.05)
     # Year 1 (age 63): second 50k payout brings liquid wealth above 81k -> cwt + min AHV + wealth tax.
     y1_wealth = float(history["liquid_assets"][0, 0]) + 50_000.0 - cwt_50k
-    expected_y1_tax = cwt_50k + 556.50 + float(calculate_wealth_tax(y1_wealth, 1.0, 1.19))
+    expected_y1_tax = cwt_50k + 568.05 + float(calculate_wealth_tax(y1_wealth, 1.0, 1.19))
     assert history["taxes_paid"][1, 0] == pytest.approx(expected_y1_tax)
 
 
 def test_ahv_pension_adjusted_for_pre_65_inflation():
-    # bracket_indexation=0 keeps min AHV at 556.50 CHF so the exact debt/pension cash flow is hand-checkable.
+    # bracket_indexation=0 keeps min AHV at 568.05 CHF so the exact debt/pension cash flow is hand-checkable.
     cfg = make_config(
         duration_years=3,
         inflation_mean=0.05,
@@ -96,10 +96,10 @@ def test_ahv_pension_adjusted_for_pre_65_inflation():
     history = run_simulation(cfg, np.zeros((1, 36, 5)), np.full((1, 3), 0.05))
 
     cash_y0, cash_y1, cash_y2 = history["liquid_assets_by_class"][:, 0, 2]
-    assert cash_y0 == pytest.approx(-556.499)
-    assert cash_y1 == pytest.approx(-556.499 * 1.05 - 556.50)
-    # Year 2 (age 65): 1 month debt penalty, then 12 monthly payments inflated by 1.05^3.
-    expected_y2 = cash_y1 * (1.05 ** (1.0 / 12.0)) + 12.0 * 1_000.0 * (1.05**3)
+    assert cash_y0 == pytest.approx(-568.049)
+    assert cash_y1 == pytest.approx(-568.049 * 1.05 - 568.05)
+    # Year 2 (age 65): 1 month debt penalty, then 13 monthly payments (incl. 13th AHV) inflated by 1.05^3.
+    expected_y2 = cash_y1 * (1.05 ** (1.0 / 12.0)) + 13.0 * 1_000.0 * (1.05**3)
     assert cash_y2 == pytest.approx(expected_y2)
 
 
@@ -270,4 +270,92 @@ def test_taxable_cash_interest_tracks_realized_return_and_floors_negative_rates(
     )
     h_neg_pension = run_simulation(cfg_pension, ret_neg)
     assert h_neg_pension["income_interest"][0, 0] == 0.0
-    assert h_neg_pension["tax_components"]["income_tax"][0, 0] == pytest.approx(float(calculate_income_tax(36_000.0)))
+    assert h_neg_pension["tax_components"]["income_tax"][0, 0] == pytest.approx(float(calculate_income_tax(39_000.0)))
+
+
+def test_ahv_claiming_age_early_and_deferred_in_simulation():
+    common = dict(
+        duration_years=9,
+        start_age=62,
+        initial_liquid_wealth=500_000.0,
+        alloc_chf_cash=1.0,
+        rebalance_strategy="Never",
+        annual_base_expenses=0.0,
+        monthly_ahv_pension=2_000.0,
+        cantonal_multiplier=0.0,
+        municipal_multiplier=0.0,
+    )
+    zeros = np.zeros((1, 9 * 12, 5))
+    zero_inf = np.zeros((1, 9))
+
+    h_early = run_simulation(make_config(**common, ahv_claiming_age=63), zeros, zero_inf)
+    h_defer = run_simulation(make_config(**common, ahv_claiming_age=70), zeros, zero_inf)
+
+    # Ages 62..70 -> indices 0..8. Early (63): starts at idx 1 with 13 * 2000 * 0.864.
+    assert h_early["income_ahv"][0, 0] == 0.0
+    assert h_early["income_ahv"][1, 0] == pytest.approx(13.0 * 2_000.0 * 0.864)
+    # Non-worker AHV still owed at ages 62, 63, 64 (indices 0, 1, 2) and stops at age 65 (idx 3).
+    assert np.all(h_early["tax_components"]["ahv_contributions"][:3, 0] > 0.0)
+    assert np.all(h_early["tax_components"]["ahv_contributions"][3:, 0] == 0.0)
+
+    # Deferred (70): 0 pension at ages 62..69 (indices 0..7), starts at age 70 (idx 8) with 13 * 2000 * 1.315.
+    assert np.all(h_defer["income_ahv"][:8, 0] == 0.0)
+    assert h_defer["income_ahv"][8, 0] == pytest.approx(13.0 * 2_000.0 * 1.315)
+    # Non-worker AHV still ends at statutory reference age 65 (idx 3), not at claiming age 70.
+    assert np.all(h_defer["tax_components"]["ahv_contributions"][:3, 0] > 0.0)
+    assert np.all(h_defer["tax_components"]["ahv_contributions"][3:, 0] == 0.0)
+
+
+def test_annual_fee_rate_applies_to_non_cash_and_pensions_only():
+    cfg_fee = make_config(
+        start_age=65,
+        initial_liquid_wealth=1_000_000.0,
+        initial_pillar_2=0.0,
+        initial_pillar_3a_accounts=[],
+        alloc_us_stocks=0.6,
+        alloc_chf_cash=0.4,
+        rebalance_strategy="Never",
+        annual_base_expenses=0.0,
+        cantonal_multiplier=0.0,
+        municipal_multiplier=0.0,
+        annual_fee_rate=0.01,
+    )
+    h = run_simulation(cfg_fee, np.zeros((1, 12, 5)), np.zeros((1, 1)))
+    # 600k US stocks lose 1% (6,000); 400k cash is untouched.
+    assert h["liquid_assets_by_class"][0, 0, 0] == pytest.approx(594_000.0)
+    assert h["liquid_assets_by_class"][0, 0, 2] == pytest.approx(400_000.0)
+    assert h["fees_paid"][0, 0] == pytest.approx(6_000.0)
+
+    # Locked Pillar 2 & 3a also incur TER, while Austria cost basis stays untouched by internal TER.
+    cfg_p = make_config(
+        start_age=50,
+        initial_liquid_wealth=0.0,
+        initial_pillar_2=200_000.0,
+        initial_pillar_3a_accounts=[50_000.0],
+        alloc_us_stocks=1.0,
+        rebalance_strategy="Never",
+        annual_base_expenses=0.0,
+        cantonal_multiplier=0.0,
+        municipal_multiplier=0.0,
+        annual_fee_rate=0.005,
+    )
+    hp = run_simulation(cfg_p, np.zeros((1, 12, 5)), np.zeros((1, 1)))
+    assert hp["pillar_2"][0, 0] == pytest.approx(199_000.0)
+    assert hp["pillar_3a"][0, 0] == pytest.approx(49_750.0)
+    assert hp["fees_paid"][0, 0] == pytest.approx(1_250.0)
+
+    cfg_at = make_config(
+        country="AT",
+        start_age=65,
+        initial_liquid_wealth=1_000_000.0,
+        alloc_us_stocks=1.0,
+        rebalance_strategy="Never",
+        annual_base_expenses=0.0,
+        monthly_ahv_pension=0.0,
+        health_insurance_monthly=0.0,
+        annual_fee_rate=0.01,
+    )
+    hat = run_simulation(cfg_at, np.zeros((1, 12, 5)), np.zeros((1, 1)))
+    assert hat["liquid_assets_by_class"][0, 0, 0] == pytest.approx(990_000.0)
+    assert hat["cost_basis_by_class"][0, 0, 0] == pytest.approx(1_000_000.0)
+    assert hat["fees_paid"][0, 0] == pytest.approx(10_000.0)

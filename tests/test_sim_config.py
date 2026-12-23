@@ -86,6 +86,13 @@ def test_sim_config_accepts_boundary_values():
         ({"country": "AT", "initial_pillar_3a_accounts": [10_000.0]}, "Swiss-only"),
         ({"us_dividend_withholding_rate": 1.0}, "us_dividend_withholding_rate"),
         ({"us_withholding_credit": "yes"}, "us_withholding_credit"),
+        ({"ahv_claiming_age": 62}, "ahv_claiming_age"),
+        ({"ahv_claiming_age": 71}, "ahv_claiming_age"),
+        ({"ahv_claiming_age": True}, "ahv_claiming_age.*must be an integer"),
+        ({"ahv_claiming_age": 65.5}, "ahv_claiming_age.*must be an integer"),
+        ({"annual_fee_rate": -0.001}, "annual_fee_rate"),
+        ({"annual_fee_rate": 1.0}, "annual_fee_rate"),
+        ({"annual_fee_rate": float("nan")}, "must be finite"),
     ],
 )
 def test_sim_config_validation_rejects_invalid_inputs(overrides, match):
